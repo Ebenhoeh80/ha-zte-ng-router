@@ -42,12 +42,21 @@ Feature availability depends on router model and firmware.
 - Manual firmware check and a separate update-start button
 - GNSS latitude/longitude with fix status, source and the router's original fix time
 - Optional WLAN/LAN client trackers with MAC/IP/hostname and presence history
-- SMS inbox readout (count, unread, storage capacity + latest message preview)  
+- SMS inbox readout (count, unread, storage capacity + timestamp of the latest message)
+- `zte_ng_router_sms_received` event for incoming SMS (see [Received SMS](#received-sms))
 - SMS compose + send (via Home Assistant text field and button)  
 - Device information (model, firmware, IMEI/ICCID where available)  
+- Downloadable diagnostics with selected settings, login method, polling status, and firmware identity; no router URL or raw payloads
 - Optional controls (e.g. reboot, mobile data on/off)
 
 If a feature is missing, please open an issue to report it.
+
+### Entity Names
+
+Entity names use Home Assistant's standard translation system, with English and
+German translations. Home Assistant adds the device name automatically. Existing
+entity IDs, unique IDs, custom names and enable/disable choices are preserved.
+Network client hostnames are not translated.
 
 ### Polling Groups
 
@@ -140,9 +149,67 @@ limit (as defined by the WebUI service) and `router_native` for a volume limit;
 the volume unit has not been verified. The reset day is a monthly day number,
 not a timestamp.
 
+## Authentication
+
+The integration verifies the router login during setup. When the router confirms
+that it rejected the stored password, Home Assistant asks you for the new password
+and polling pauses. Connection errors or ambiguous login replies do not trigger
+reauthentication.
+
 ## Requirements
 
 - Local network connectivity between Home Assistant and the router IP
+
+## HTTP and HTTPS
+
+Use the router URL with the protocol its firmware supports. HTTP continues to
+work without an additional consent switch. HTTPS is already supported, and
+**Verify TLS certificate** retains its existing behavior.
+
+For a self-signed HTTPS certificate, optionally enter its **SHA-256 fingerprint**
+in setup or the integration options. Verify that fingerprint through a trusted,
+independent source before entering it. The field accepts 64 hexadecimal
+characters, with optional colons and upper/lowercase letters.
+
+A fingerprint takes precedence over **Verify TLS certificate** and checks the
+exact server certificate instead of its CA chain. It applies to the login check,
+reauthentication, UBUS, and GoForm. Pinned connections do not follow redirects;
+use the router's direct HTTPS URL. A certificate change is refused until you
+verify and update the fingerprint. No insecure retry or HTTP downgrade is made.
+
+Leave the fingerprint empty to use the existing verification setting; clearing
+it restores that setting. HTTP has no certificate, so clear any fingerprint when
+switching to HTTP. Existing entries need no migration or changes.
+
+## Received SMS
+
+By default, the `Latest SMS` sensor shows the newest message timestamp and inbox
+metadata, without sender numbers or message text. Existing automations that use
+`latest_number`, `latest_text`, `recent_messages`, or the previous sensor state can
+still work: enable **Restore the SMS preview in the Latest SMS sensor** in the
+integration options to get the old behavior back.
+
+Newly observed incoming messages trigger `zte_ng_router_sms_received`. The event
+contains `entry_id`, `name`, `id`, and `date`. The first successful inbox read
+after startup or reload establishes the baseline without triggering events. To
+include `number` and `text`, enable **Include sender and text in received SMS
+events**. This option is independent of the sensor preview:
+
+```yaml
+triggers:
+  - trigger: event
+    event_type: zte_ng_router_sms_received
+actions:
+  - action: notify.notify
+    data:
+      message: "SMS from {{ trigger.event.data.number }}: {{ trigger.event.data.text }}"
+```
+
+Opted-in content may be visible to other Home Assistant users and stored in the
+recorder. To keep future event payloads out of the database, add
+`zte_ng_router_sms_received` to
+[the recorder's excluded event types](https://www.home-assistant.io/integrations/recorder/#event_types).
+Disabling either option does not erase data already recorded.
 
 ## SMS encryption
 
