@@ -8,6 +8,7 @@ from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
@@ -19,13 +20,17 @@ from .const import (
     DOMAIN,
     CONF_NAME,
     CONF_VERIFY_TLS,
+    CONF_TLS_FINGERPRINT,
     CONF_SCAN_INTERVAL,
     CONF_FAST_SCAN_INTERVAL,
     DEFAULT_SCAN_INTERVAL,
     DEFAULT_FAST_SCAN_INTERVAL,
     CONF_TRACK_CLIENTS,
+    CONF_SMS_EVENT_CONTENT,
 )
-from .zte_api import ZteRouterApi
+from .device_info import async_update_device_info
+from .sms_events import EVENT_SMS_RECEIVED, collect_new_incoming_sms, sms_event_data
+from .zte_api import ZteAuthError, ZteRouterApi
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -37,6 +42,45 @@ PLATFORMS: list[str] = ["sensor", "button", "switch", "text", "device_tracker"]
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Set up integration from YAML (not used, config flow only)."""
     return True
+
+
+def _fire_sms_events(
+    hass: HomeAssistant, entry: ConfigEntry, name: str, data: dict[str, Any]
+) -> None:
+    """Publish newly received SMS without exposing content unless opted in."""
+    store = hass.data.get(DOMAIN, {}).get(entry.entry_id)
+    if store is None:
+        return
+    sms = data.get("sms") or {}
+    if not sms.get("inbox_available"):
+        return
+    messages = sms.get("messages")
+    new_messages, store["sms_seen"] = collect_new_incoming_sms(
+        messages, store.get("sms_seen")
+    )
+    for message in new_messages:
+        hass.bus.async_fire(
+            EVENT_SMS_RECEIVED,
+            sms_event_data(
+                message, entry.entry_id, name,
+                include_content=entry.options.get(CONF_SMS_EVENT_CONTENT, False),
+            ),
+        )
+
+
+def _stop_polling_for_reauth(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Stop the integration-owned poll timers while the password is invalid.
+
+    Without this, every timer tick would send another failed login to the router
+    until the user finished the reauth flow (which reloads the entry).
+    """
+    store = hass.data.get(DOMAIN, {}).get(entry.entry_id)
+    if store is None:
+        return
+    store["reauth_required"] = True
+    cancel = store.get("cancel_polling")
+    if callable(cancel):
+        cancel()
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -75,6 +119,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         base_url=host,
         password=password,
         verify_tls=verify_tls,
+        tls_fingerprint=options.get(CONF_TLS_FINGERPRINT, data.get(CONF_TLS_FINGERPRINT, "")),
         track_clients=options.get(CONF_TRACK_CLIENTS, data.get(CONF_TRACK_CLIENTS, False)),
     )
 
@@ -88,7 +133,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             data = await api.async_update_all()
             if data is None:
                 raise UpdateFailed("No data returned from router")
+            async_update_device_info(hass, entry.entry_id, name, data)
+            _fire_sms_events(hass, entry, name, data)
             return data
+        except ZteAuthError as err:
+            _stop_polling_for_reauth(hass, entry)
+            raise ConfigEntryAuthFailed(str(err)) from err
+        except UpdateFailed:
+            raise
         except Exception as err:
             _LOGGER.error("Error updating ZTE router data: %s", err)
             raise UpdateFailed(str(err)) from err
@@ -104,6 +156,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             if fast_data is None:
                 raise UpdateFailed("No fast data returned from router")
             return fast_data
+        except ZteAuthError as err:
+            _stop_polling_for_reauth(hass, entry)
+            raise ConfigEntryAuthFailed(str(err)) from err
+        except UpdateFailed:
+            raise
         except Exception as err:
             _LOGGER.error("Error updating ZTE router fast data: %s", err)
             raise UpdateFailed(str(err)) from err
@@ -111,6 +168,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     coordinator = DataUpdateCoordinator(
         hass,
         _LOGGER,
+        config_entry=entry,
         name=f"zte_ng_router_{name}",
         update_method=_async_update_data,
         update_interval=None,
@@ -119,6 +177,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     coordinator_fast = DataUpdateCoordinator(
         hass,
         _LOGGER,
+        config_entry=entry,
         name=f"zte_ng_router_{name}_fast",
         update_method=_async_update_fast,
         update_interval=None,
@@ -138,6 +197,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     def _schedule_polling() -> None:
         """Start integration-owned polling timers."""
         _cancel_polling()
+        if store.get("reauth_required"):
+            return
 
         async def _refresh_full(_now: datetime) -> None:
             await coordinator.async_refresh()

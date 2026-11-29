@@ -9,6 +9,8 @@ import types
 import unittest
 from unittest.mock import AsyncMock, patch
 
+from ha_exceptions import HomeAssistantError, ServiceValidationError
+from ha_entities import Entity
 from test_sensor_defaults import sensors
 from test_sms import api
 
@@ -28,10 +30,13 @@ def load_buttons():
             return self.coordinator.last_update_success
 
     symbols = {
-        "homeassistant.components.button": {"ButtonEntity": type("ButtonEntity", (), {})},
+        "homeassistant.components.button": {"ButtonEntity": Entity},
         "homeassistant.config_entries": {"ConfigEntry": object},
         "homeassistant.core": {"HomeAssistant": object},
-        "homeassistant.exceptions": {"HomeAssistantError": type("HomeAssistantError", (Exception,), {})},
+        "homeassistant.exceptions": {
+            "HomeAssistantError": HomeAssistantError,
+            "ServiceValidationError": ServiceValidationError,
+        },
         "homeassistant.helpers.entity": {
             "DeviceInfo": dict, "EntityCategory": types.SimpleNamespace(CONFIG="config"),
         },
@@ -54,6 +59,33 @@ OFFER = {"new_version_state": "version_has_new_optional_software", "current_upgr
 
 
 class FeatureSensorTests(unittest.TestCase):
+    def test_monthly_counters_use_total_increasing_without_changing_identity_or_unit(self):
+        for key in ("monthly_download_mb", "monthly_upload_mb"):
+            with self.subTest(key=key):
+                definition = next(d for d in sensors.SENSOR_DEFS if d[0] == key)
+                _, device_class, unit, state_class = definition
+                self.assertEqual((device_class, unit, state_class), ("data_size", "B", "total_increasing"))
+                self.assertNotIn(key, sensors.FAST_SENSOR_KEYS)
+                coordinator = types.SimpleNamespace(data={})
+                entity = sensors.ZteNgRouterSensor(
+                    coordinator, "entry", "Router", key, device_class, unit, state_class,
+                )
+                self.assertEqual(entity._attr_unique_id, f"entry_{key}")
+                self.assertEqual(entity._attr_state_class, "total_increasing")
+                self.assertEqual(entity._attr_native_unit_of_measurement, "B")
+
+    def test_monthly_counter_resets_and_missing_readings_are_not_confused(self):
+        for key, field in (("monthly_download_mb", "month_rx_bytes"), ("monthly_upload_mb", "month_tx_bytes")):
+            with self.subTest(key=key):
+                self.assertIsNone(sensors._extract_value({}, key))
+                for source in ("wwandst_monthly", "wan"):
+                    for value in ("9007199254740993", "1250", "0", 0):
+                        self.assertEqual(sensors._extract_value({source: {field: value}}, key), int(value))
+                    for invalid in (None, "", "-", -1, "nan", "inf"):
+                        self.assertIsNone(sensors._extract_value({source: {field: invalid}}, key))
+                data = {"wwandst_monthly": {field: 0}, "wan": {field: 5000}}
+                self.assertEqual(sensors._extract_value(data, key), 0)
+
     def test_live_data_limit_shape_and_disabled_values_are_retained(self):
         data = {"data_limit": {"enable": 0, "type": 2, "value": "0", "ratio": 0, "overflow": 0},
                 "traffic_reset": {"enable": 1, "clearday": 1}}
@@ -72,7 +104,7 @@ class FeatureSensorTests(unittest.TestCase):
         entity = object.__new__(sensors.ZteNgRouterSensor)
         entity._key = "data_limit_value"
         definition = next(d for d in sensors.SENSOR_DEFS if d[0] == entity._key)
-        self.assertEqual(definition[2:], (None, None, None))
+        self.assertEqual(definition[1:], (None, None, None))
         for mode, name, unit in ((1, "connection_time", "s"), ("2", "data_volume", "router_native"),
                                   (3, None, None)):
             entity.coordinator = types.SimpleNamespace(data={"data_limit": {"type": mode, "value": "3600"}})
@@ -154,6 +186,41 @@ class FeatureSensorTests(unittest.TestCase):
 
 
 class PollingGroupTests(unittest.IsolatedAsyncioTestCase):
+    async def test_polls_fail_when_there_are_no_usable_replies(self):
+        for reply in (
+            {"success": False, "data": {"ignored": "false success"}},
+            {"success": True, "data": None},
+            {"success": True, "data": {}},
+        ):
+            with self.subTest(reply=reply):
+                router = api()
+                router.async_call_ubus_batch = AsyncMock(
+                    side_effect=lambda calls, **_: [reply for _ in calls],
+                )
+                with patch("logging.Logger.warning"):
+                    self.assertIsNone(await router.async_update_fast())
+                    self.assertIsNone(await router.async_update_all())
+
+    async def test_polls_keep_successful_fields_even_if_other_reads_fail(self):
+        router = api()
+        wan = {"current_wan_status": "ipv4_connected"}
+        async def batch(calls, *, batch_name=None, **_):
+            return [
+                {"success": True, "data": wan}
+                if call["method"] == "router_get_status" and batch_name is None else
+                {"success": True, "data": {"messages": []}}
+                if call["method"] == "zte_libwms_get_sms_data" else
+                {"success": False, "data": {"cpuinfo": "ignore this failed payload"}}
+                for call in calls
+            ]
+        router.async_call_ubus_batch = AsyncMock(side_effect=batch)
+        self.assertEqual(await router.async_update_fast(), {"wan": wan, "wwandst": {}, "device": {}})
+        with self.assertLogs("zte_sms_test_api", "WARNING"):
+            slow = await router.async_update_all()
+        self.assertTrue(slow["sms"]["inbox_available"])
+        self.assertEqual(slow["wan"], {})
+        self.assertIsNone(slow["device"])
+
     async def test_entities_use_the_intended_polling_group(self):
         fast_keys = {"connected_time", "download_rate", "upload_rate", "cpu_usage", "ram_usage",
                      "daily_download", "daily_upload", "rx_packet_errors", "tx_packet_errors",
@@ -164,7 +231,7 @@ class PollingGroupTests(unittest.IsolatedAsyncioTestCase):
             store = {"coordinator": slow, "coordinator_fast": fast_coordinator, "name": "Router"}
             hass = types.SimpleNamespace(data={"zte_ng_router": {"entry": store}})
             entities = []
-            await sensors.async_setup_entry(hass, types.SimpleNamespace(entry_id="entry"), entities.extend)
+            await sensors.async_setup_entry(hass, types.SimpleNamespace(entry_id="entry", options={}), entities.extend)
             self.assertEqual(len(entities), len(sensors.SENSOR_DEFS))
             for entity in entities:
                 expected = fast if fast_coordinator is not None and entity._key in fast_keys else slow
@@ -191,6 +258,83 @@ class PollingGroupTests(unittest.IsolatedAsyncioTestCase):
 
 
 class OptionalCorePollTests(unittest.IsolatedAsyncioTestCase):
+    async def test_batch_debug_output_does_not_dump_request_or_reply(self):
+        router = api()
+        router._session_id = "sid-secret"
+        secret_payload = {"values": {"key": "wifi-secret", "disabled": "0"}}
+
+        def post(_url, *, data, **_):
+            request, = json.loads(data)
+            self.assertIn("request-secret", data)
+            response = [{"id": request["id"], "result": [0, secret_payload]}]
+            http_response = types.SimpleNamespace(
+                raise_for_status=lambda: None, text=AsyncMock(return_value=json.dumps(response)),
+            )
+            context = AsyncMock()
+            context.__aenter__.return_value = http_response
+            return context
+
+        router._session = types.SimpleNamespace(post=post)
+        with self.assertLogs("zte_sms_test_api", "DEBUG") as logs:
+            results = await router.async_call_ubus_batch(
+                [{"service": "uci", "method": "get", "params": {"password": "request-secret"}}],
+                batch_name="core",
+            )
+        self.assertEqual(results[0]["data"], secret_payload)
+        self.assertIn("successful=1/1", "\n".join(logs.output))
+        self.assertNotIn("secret", "\n".join(logs.output))
+
+    async def test_wifi_report_is_optional_and_missing_hardware_is_not_reported_as_off(self):
+        for alternatives in (None, {"wifi_onoff": "0"}):
+            with self.subTest(alternatives=alternatives):
+                router = api("g51f")
+                core_methods = []
+                report_error = {"code": -32000}
+
+                async def batch(calls, *, batch_name, **_):
+                    if batch_name == "core":
+                        core_methods.append([call["method"] for call in calls])
+                    responses = []
+                    for call in calls:
+                        method = call["method"]
+                        section = call.get("params", {}).get("section")
+                        error = None
+                        payload = None
+                        if method == "report":
+                            error = report_error
+                            if error is None:
+                                payload = {"wifi_onoff": "0"}
+                        elif section == "zte_mbb" and alternatives is not None:
+                            payload = {"values": alternatives}
+                        elif method == "router_get_user_list_num":
+                            payload = {"wireless_num": "0", "lan_num": "1"}
+                        elif method == "router_get_status":
+                            payload = {"current_wan_status": "ipv4_connected"}
+                        responses.append({"success": error is None, "error": error, "data": payload})
+                    return responses
+
+                router.async_call_ubus_batch = AsyncMock(side_effect=batch)
+                with self.assertNoLogs("zte_sms_test_api", "WARNING"):
+                    with self.assertLogs("zte_sms_test_api", "DEBUG") as logs:
+                        first = await router.async_update_all()
+                    second = await router.async_update_all()
+                    router._optional_ubus_retry_at["zwrt_wlan.report"] = 0
+                    report_error = None
+                    recovered = await router.async_update_all()
+                    report_error = {"code": -32003}
+                    timeout = await router.async_update_all()
+
+                self.assertIn("zwrt_wlan.report [code=-32000]", "\n".join(logs.output))
+                self.assertIn("report", core_methods[0])
+                self.assertNotIn("report", core_methods[1])
+                self.assertIn("report", core_methods[2])
+                self.assertEqual(first["wifi_available"], alternatives is not None)
+                self.assertEqual(second["wifi_available"], alternatives is not None)
+                self.assertTrue(recovered["wifi_available"])
+                self.assertTrue(timeout["wifi_available"])
+                self.assertEqual(second["wan"]["current_wan_status"], "ipv4_connected")
+                self.assertEqual(sensors._extract_value(second, "connected_lan_devices"), 1)
+
     async def test_unsupported_reads_back_off_without_shifting_other_results(self):
         router = api()
         core_calls = []
@@ -409,7 +553,7 @@ class FirmwareApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(await router.async_check_firmware_update())
             self.assertEqual(router.async_call_ubus.await_count, 1)
 
-    async def test_poll_adds_only_read_methods_and_does_not_log_coordinates(self):
+    async def test_poll_adds_only_firmware_and_gnss_read_methods(self):
         router = self.router()
 
         async def batch(calls, **kwargs):
@@ -425,7 +569,6 @@ class FirmwareApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data["gnss"]["LAT"], "12.34")
         metadata = next(c for c in router.async_call_ubus_batch.call_args_list
                         if c.kwargs.get("batch_name") == "firmware_gnss")
-        self.assertFalse(metadata.kwargs["log_raw_response"])
         self.assertFalse(metadata.kwargs["retry_on_access_denied"])
         self.assertEqual(metadata.kwargs["z_mode_override"], "0")
         self.assertEqual([c["method"] for c in metadata.args[0]], ["get_update_info", "get"])
@@ -435,8 +578,10 @@ class FirmwareApiTests(unittest.IsolatedAsyncioTestCase):
         router = self.router()
 
         async def batch(calls, **kwargs):
-            return [{"success": kwargs.get("batch_name") != "firmware_gnss", "data": {}}
-                    for _ in calls]
+            return [{"success": kwargs.get("batch_name") != "firmware_gnss",
+                     "data": {"current_wan_status": "ipv4_connected"}
+                     if call["method"] == "router_get_status" else {}}
+                    for call in calls]
 
         router.async_call_ubus_batch = AsyncMock(side_effect=batch)
         data = await router.async_update_all()
@@ -449,8 +594,9 @@ class FirmwareApiTests(unittest.IsolatedAsyncioTestCase):
             router = self.router()
 
             async def batch(calls, **kwargs):
-                return [{"success": True, "data": payload if kwargs.get("batch_name") == "firmware_gnss" else {}}
-                        for _ in calls]
+                return [{"success": True, "data": payload if kwargs.get("batch_name") == "firmware_gnss" else
+                         {"current_wan_status": "ipv4_connected"} if call["method"] == "router_get_status" else {}}
+                        for call in calls]
 
             router.async_call_ubus_batch = AsyncMock(side_effect=batch)
             data = await router.async_update_all()
@@ -493,8 +639,9 @@ class FirmwareButtonTests(unittest.IsolatedAsyncioTestCase):
     async def test_user_gets_error_when_command_rejected(self):
         entity = self.button("check_firmware_update", OFFER)
         entity._api.async_check_firmware_update.return_value = False
-        with self.assertRaisesRegex(Exception, "Router rejected"):
+        with self.assertRaises(HomeAssistantError) as caught:
             await entity.async_press()
+        self.assertEqual(caught.exception.translation_key, "button_action_failed")
         entity.coordinator.async_request_refresh.assert_not_awaited()
 
 

@@ -10,6 +10,8 @@ import os
 import re
 import time
 import string
+import ssl
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any, Optional
 from urllib.parse import urlsplit, urlunsplit
@@ -19,6 +21,60 @@ from aiohttp import ClientError, ClientSession, CookieJar
 from homeassistant.core import HomeAssistant
 
 _LOGGER = logging.getLogger(__name__)
+
+
+class ZteTlsError(RuntimeError):
+    """A TLS failure safe to report without certificate or URL contents."""
+
+    def __init__(self, reason: str = "tls_error") -> None:
+        self.reason = reason
+        super().__init__({
+            "tls_error": "Router TLS certificate verification failed",
+            "tls_fingerprint_mismatch": "Router TLS certificate fingerprint does not match",
+            "tls_redirect": "Pinned HTTPS connection refused a redirect; use the router's direct HTTPS URL",
+        }[reason])
+
+
+def normalize_tls_fingerprint(value: str | None, host: str) -> str:
+    """Accept an optional SHA-256 certificate digest, never a pin for HTTP."""
+    if value is None or value == "":
+        return ""
+    if not isinstance(value, str):
+        raise ValueError("invalid_tls_fingerprint")
+    if not value.strip():
+        return ""
+    fingerprint = value.strip().replace(":", "").lower()
+    if re.fullmatch(r"[0-9a-f]{64}", fingerprint) is None:
+        raise ValueError("invalid_tls_fingerprint")
+    try:
+        is_https = urlsplit(host).scheme.lower() == "https"
+    except ValueError:
+        is_https = False
+    if not is_https:
+        raise ValueError("tls_fingerprint_requires_https")
+    return fingerprint
+
+
+class ZteLoginRejected(RuntimeError):
+    """The router answered the login request but refused it."""
+
+
+class ZteAuthError(ZteLoginRejected):
+    """Raised when the router rejects the supplied password.
+
+    Distinct from connection/protocol errors so the coordinator can start the
+    reauth flow and the config flow can report ``invalid_auth``.
+    """
+
+
+class ZtePollingError(RuntimeError):
+    """A polling request failed with a conclusive HTTP status (403 or 404)."""
+
+    def __init__(self, status: int, batch_name: str | None = None) -> None:
+        self.status = status
+        target = f" in batch '{batch_name}'" if batch_name else ""
+        label = "Forbidden" if status == 403 else "Not Found"
+        super().__init__(f"Router polling failed with HTTP {status} ({label}){target}")
 
 
 class ZteRouterApi:
@@ -58,6 +114,7 @@ class ZteRouterApi:
         verify_tls: bool = True,
         session: ClientSession | None = None,
         track_clients: bool = False,
+        tls_fingerprint: str | None = None,
     ) -> None:
         # base_url like "http://192.168.254.1" or "https://192.168.254.1"
         self.hass = hass
@@ -65,6 +122,11 @@ class ZteRouterApi:
         self._browser_base_url = self._strip_url_userinfo(self.base_url)
         self.password = password
         self.verify_tls = verify_tls
+        self.tls_fingerprint = normalize_tls_fingerprint(tls_fingerprint, self.base_url)
+        self._ssl = (
+            aiohttp.Fingerprint(bytes.fromhex(self.tls_fingerprint))
+            if self.tls_fingerprint else verify_tls
+        )
         self._sms_encryption: str | None = None
         self.track_clients = track_clients
         self._client_snapshot_ok: bool | None = None
@@ -77,12 +139,13 @@ class ZteRouterApi:
             # ZTE write ACL checks depend on the router cookie jar, not only the
             # explicit webtoken header. Home Assistant's shared client session
             # uses a dummy cookie jar, so use a dedicated router session.
-            connector = aiohttp.TCPConnector(ssl=verify_tls)
+            connector = aiohttp.TCPConnector(ssl=self._ssl)
             jar = CookieJar(unsafe=True)
             self._session = aiohttp.ClientSession(connector=connector, cookie_jar=jar)
 
         self._session_id: Optional[str] = None
         self._logged_in: bool = False
+        self._auth_failed: bool = False
         self._http_encryption_key: Optional[str] = None
 
         self._auth_lock = asyncio.Lock()
@@ -114,6 +177,33 @@ class ZteRouterApi:
         # WebUI uses a cache-busting timestamp query param
         return f"{self.base_url}/ubus/?t={int(time.time() * 1000)}"
 
+    @asynccontextmanager
+    async def _request(self, session: ClientSession, method: str, url: str, **kwargs: Any):
+        """Use one TLS policy for every request, including injected sessions."""
+        if urlsplit(url).scheme.lower() == "https":
+            kwargs["ssl"] = self._ssl
+        if self.tls_fingerprint:
+            # aiohttp redirects may change origin or downgrade to HTTP.
+            kwargs["allow_redirects"] = False
+        try:
+            async with getattr(session, method.lower())(url, **kwargs) as response:
+                if self.tls_fingerprint and 300 <= response.status < 400:
+                    raise ZteTlsError("tls_redirect")
+                yield response
+        except Exception as exc:
+            if isinstance(exc, ZteTlsError):
+                self._mark_session_stale()
+                raise
+            reason = None
+            if isinstance(exc, getattr(aiohttp, "ServerFingerprintMismatch", ())):
+                reason = "tls_fingerprint_mismatch"
+            elif isinstance(exc, ssl.SSLError) or isinstance(exc, getattr(aiohttp, "ClientSSLError", ())):
+                reason = "tls_error"
+            if reason is not None:
+                self._mark_session_stale()
+                raise ZteTlsError(reason) from None
+            raise
+
     @staticmethod
     def _strip_url_userinfo(url: str) -> str:
         """Return browser-visible URL without basic-auth userinfo."""
@@ -130,6 +220,16 @@ class ZteRouterApi:
         rpc_id = self._rpc_id
         self._rpc_id += 1
         return rpc_id
+
+    @property
+    def is_logged_in(self) -> bool:
+        """Return whether an authenticated router session is active."""
+        return self._logged_in
+
+    @property
+    def login_method(self) -> str | None:
+        """Return the active protocol (ubus/goform) without exposing session ids."""
+        return self._api_mode if self._logged_in else None
 
     @staticmethod
     def _normalize_pem(text: str) -> str:
@@ -174,6 +274,12 @@ class ZteRouterApi:
 
         return False
 
+    @staticmethod
+    def _http_polling_error_status(exc: BaseException) -> int | None:
+        """Return 403/404 from an HTTP response error, without reading its body."""
+        status = getattr(exc, "status", None)
+        return status if status in (403, 404) else None
+
     def _mark_session_stale(self) -> None:
         """Drop authentication state before a real re-login."""
         self._logged_in = False
@@ -189,6 +295,26 @@ class ZteRouterApi:
 
         if self._owns_session and not self._session.closed:
             await self._session.close()
+
+    async def async_end_validation_session(self) -> None:
+        """Release the temporary login before setup opens its own session."""
+        if not self._logged_in:
+            return
+        try:
+            async with asyncio.timeout(3):
+                if self._api_mode == "goform":
+                    await self._async_goform_set({"isTest": "false", "goformId": "LOGOUT"})
+                elif self._session_id is not None:
+                    await self.async_call_ubus(
+                        {"service": "zwrt_web", "method": "web_logout", "params": {}},
+                        session_id=self._session_id,
+                        retry_on_access_denied=False,
+                        retry_on_connreset_104=False,
+                    )
+        except Exception as exc:
+            _LOGGER.debug("Could not release validation session: %s", type(exc).__name__)
+        finally:
+            self._mark_session_stale()
 
     @staticmethod
     def _decode_sms_content(raw_content: Any) -> str:
@@ -495,17 +621,17 @@ class ZteRouterApi:
         """Fetch the start page to get cookies/CSRF (if any)."""
         url = self.base_url + "/"
         try:
-            async with self._session.get(url, timeout=10) as resp:
+            async with self._request(self._session, "GET", url, timeout=10) as resp:
                 await resp.read()
                 _LOGGER.debug("async_init_session: status=%s", resp.status)
         except (ClientError, asyncio.TimeoutError, OSError) as exc:
-            _LOGGER.warning("async_init_session GET %s failed: %s", url, exc)
+            _LOGGER.warning("Router session initialization failed: %s", type(exc).__name__)
 
     async def async_login(self) -> None:
         """Perform login.
 
         Try UBUS first for compatibility/performance. If UBUS is unavailable on this
-        firmware (or otherwise fails), always attempt GoForm as fallback.
+        firmware (or the request fails), attempt GoForm as fallback.
         """
         ubus_exc: Exception | None = None
 
@@ -513,13 +639,18 @@ class ZteRouterApi:
             await self._async_ubus_login()
             self._api_mode = "ubus"
             return
+        except (ZteLoginRejected, ZteTlsError):
+            # Don't submit the password again after a definitive protocol reply.
+            raise
         except Exception as exc:
             ubus_exc = exc
-            _LOGGER.info("UBUS login failed (%s), trying GoForm fallback", exc)
+            _LOGGER.debug("UBUS login failed (%s), trying GoForm fallback", type(exc).__name__)
 
         try:
             await self._async_goform_login()
             return
+        except (ZteLoginRejected, ZteTlsError):
+            raise
         except Exception as goform_exc:
             if ubus_exc is None:
                 raise RuntimeError(f"GoForm login failed: {goform_exc}") from goform_exc
@@ -536,15 +667,19 @@ class ZteRouterApi:
             "method": "web_login_info",
             "params": {},
         }
+        no_session = {
+            "session_id": "0" * 32,
+            "retry_on_access_denied": False,
+            "retry_on_connreset_104": False,
+        }
         salt_res = await self.async_call_ubus(
             salt_req,
-            session_id="0" * 32,
-            retry_on_access_denied=False,
+            **no_session,
         )
 
-        data = salt_res.get("data") or {}
-        salt = data.get("zte_web_sault")
-        if not salt:
+        data = salt_res.get("data")
+        salt = data.get("zte_web_sault") if isinstance(data, dict) else None
+        if not isinstance(salt, str) or not salt:
             raise RuntimeError("Could not retrieve login salt")
 
         # 2) final hash = SHA256(SHA256(password) + salt)
@@ -559,18 +694,39 @@ class ZteRouterApi:
         }
         login_res = await self.async_call_ubus(
             login_req,
-            session_id="0" * 32,
-            retry_on_access_denied=False,
+            **no_session,
         )
-        d = login_res.get("data") or {}
+        d = login_res.get("data")
+        if not login_res.get("success") or not isinstance(d, dict):
+            raise RuntimeError("No usable UBUS web_login response")
         sid = d.get("ubus_rpc_session")
-        if not sid:
-            raise RuntimeError(f"Login failed, response: {d}")
+        if not isinstance(sid, str) or not sid:
+            result = d.get("result")
+            if str(result) in {"badPassword", "invalid_password"}:
+                raise ZteAuthError("The router rejected the password")
+            if type(result) in (int, str) and str(result) not in {"", "0"}:
+                # Numeric rejection codes vary. Only a consumed password attempt
+                # confirms the rejection; a lockout or active login need not.
+                count = self._parse_login_attempts(data)
+                if count is not None and count > 0:
+                    current = await self.async_call_ubus(salt_req, **no_session)
+                    if current.get("success") and self._parse_login_attempts(current.get("data")) == count - 1:
+                        raise ZteAuthError("The router rejected the password")
+                raise ZteLoginRejected("The router refused UBUS login")
+            raise RuntimeError("UBUS web_login returned no session")
 
         self._session_id = sid
         self._logged_in = True
         _LOGGER.info("ZTE NG Router UBUS login successful")
         await self._async_setup_http_encryption()
+
+    @staticmethod
+    def _parse_login_attempts(data: Any) -> int | None:
+        if isinstance(data, dict):
+            value = str(data.get("login_fail_num", ""))
+            if value.isascii() and value.isdecimal() and len(value) <= 3:
+                return int(value)
+        return None
 
     async def _async_setup_http_encryption(self) -> None:
         """Mirror WebUI web_http_enstr_set step after login.
@@ -656,13 +812,12 @@ class ZteRouterApi:
                 self._http_encryption_key = key_hex
                 _LOGGER.debug("ZTE web_http_enstr_set successful")
             else:
-                _LOGGER.warning(
-                    "ZTE web_http_enstr_set did not succeed: result=%s error=%s",
-                    set_data,
-                    set_res.get("error"),
-                )
+                _LOGGER.warning("ZTE web_http_enstr_set did not succeed (code=%s)",
+                                self._rpc_error_code(set_res.get("error")))
+        except ZteTlsError:
+            raise
         except Exception as exc:
-            _LOGGER.debug("Failed to setup ZTE web HTTP encryption: %s", exc)
+            _LOGGER.debug("Failed to setup ZTE web HTTP encryption: %s", type(exc).__name__)
 
     # --------------------------------------------------------------------
     # GoForm helpers
@@ -670,8 +825,7 @@ class ZteRouterApi:
     async def _async_get_goform_session(self) -> aiohttp.ClientSession:
         """Return (creating if needed) a dedicated aiohttp session with unsafe cookie jar."""
         if self._goform_session is None:
-            ssl_ctx: bool = False if not self.verify_tls else True
-            connector = aiohttp.TCPConnector(ssl=ssl_ctx)
+            connector = aiohttp.TCPConnector(ssl=self._ssl)
             jar = aiohttp.CookieJar(unsafe=True)
             self._goform_session = aiohttp.ClientSession(connector=connector, cookie_jar=jar)
         return self._goform_session
@@ -691,17 +845,19 @@ class ZteRouterApi:
             params.update(extra_params)
         url = f"{self.base_url}/goform/goform_get_cmd_process"
         headers = {
-            "Referer": f"{self.base_url}/index.html",
+            "Referer": f"{self._browser_base_url}/index.html",
             "X-Requested-With": "XMLHttpRequest",
         }
         try:
-            async with session.get(
-                url, params=params, headers=headers,
+            async with self._request(
+                session, "GET", url, params=params, headers=headers,
                 timeout=aiohttp.ClientTimeout(total=15)
             ) as resp:
                 return await resp.json(content_type=None)
+        except ZteTlsError:
+            raise
         except Exception as exc:
-            _LOGGER.warning("GoForm GET %s failed: %s", cmd, exc)
+            _LOGGER.warning("GoForm GET %s failed: %s", cmd, type(exc).__name__)
             return {}
 
     async def _async_goform_set(self, data: dict[str, str]) -> dict[str, Any]:
@@ -710,17 +866,19 @@ class ZteRouterApi:
         url = f"{self.base_url}/goform/goform_set_cmd_process"
         headers = {
             "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
-            "Referer": f"{self.base_url}/index.html",
+            "Referer": f"{self._browser_base_url}/index.html",
             "X-Requested-With": "XMLHttpRequest",
         }
         try:
-            async with session.post(
-                url, data=data, headers=headers,
+            async with self._request(
+                session, "POST", url, data=data, headers=headers,
                 timeout=aiohttp.ClientTimeout(total=15)
             ) as resp:
                 return await resp.json(content_type=None)
+        except ZteTlsError:
+            raise
         except Exception as exc:
-            _LOGGER.warning("GoForm POST failed: %s", exc)
+            _LOGGER.warning("GoForm POST failed: %s", type(exc).__name__)
             return {}
 
     async def _async_goform_init_session(self) -> None:
@@ -728,11 +886,13 @@ class ZteRouterApi:
         session = await self._async_get_goform_session()
         url = f"{self.base_url}/index.html"
         try:
-            async with session.get(url, timeout=aiohttp.ClientTimeout(total=15)) as resp:
+            async with self._request(session, "GET", url, timeout=aiohttp.ClientTimeout(total=15)) as resp:
                 await resp.read()
                 _LOGGER.debug("GoForm session init: status=%s", resp.status)
+        except ZteTlsError:
+            raise
         except Exception as exc:
-            _LOGGER.warning("GoForm session init GET %s failed: %s", url, exc)
+            _LOGGER.warning("GoForm session initialization failed: %s", type(exc).__name__)
 
     async def _async_goform_login(self) -> None:
         """Login via GoForm API (SHA256(SHA256(password).upper() + LD))."""
@@ -753,9 +913,11 @@ class ZteRouterApi:
             "goformId": "LOGIN",
             "password": final,
         })
-        result = login_resp.get("result", "")
-        if result != "0":
-            raise RuntimeError(f"GoForm login failed: result={result!r}")
+        result = login_resp.get("result") if isinstance(login_resp, dict) else None
+        if str(result) == "1":
+            raise ZteAuthError("The router rejected the password")
+        if str(result) != "0":
+            raise RuntimeError("GoForm login did not return a successful result")
         self._logged_in = True
         self._api_mode = "goform"
         _LOGGER.info("ZTE GoForm login successful")
@@ -789,19 +951,6 @@ class ZteRouterApi:
             return field, value
 
         return dict(await asyncio.gather(*(_fetch(field) for field in fields)))
-
-    @staticmethod
-    def _redact_ubus_batch_for_log(requests: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Return a log-safe copy of a UBUS batch without session tokens."""
-        redacted: list[dict[str, Any]] = []
-        for request in requests:
-            log_request = dict(request)
-            params = list(request.get("params") or [])
-            if params:
-                params[0] = "<redacted>"
-            log_request["params"] = params
-            redacted.append(log_request)
-        return redacted
 
     async def _async_goform_update_all(self) -> dict[str, Any]:
         """Fetch all router data via GoForm API using SINGLE-field queries.
@@ -986,12 +1135,10 @@ class ZteRouterApi:
             "sms_nvused_total": str(nv_used),
             "sms_dev_unread_num": str(unread),
         }
-        raw_messages = (sms_msgs_resp.get("messages") or []) if isinstance(sms_msgs_resp, dict) else []
+        raw_messages = sms_msgs_resp.get("messages") if isinstance(sms_msgs_resp, dict) else None
         sms_messages: list[dict[str, Any]] = []
-        for msg in raw_messages:
-            if not isinstance(msg, dict):
-                continue
-            sms_messages.append(self._parse_sms_message(msg))
+        if isinstance(raw_messages, list):
+            sms_messages = [self._parse_sms_message(msg) for msg in raw_messages if isinstance(msg, dict)]
 
         bands_summary, total_bw_mhz = self._compute_bands_and_bw(netinfo)
         return {
@@ -1017,6 +1164,7 @@ class ZteRouterApi:
             "wwaniface": {},
             "wwandst_monthly": wwandst_monthly,
             "sms": {
+                "inbox_available": isinstance(raw_messages, list),
                 "messages": sms_messages,
                 "latest": sms_messages[0] if sms_messages else None,
                 "capacity": sms_cap_mapped,
@@ -1075,6 +1223,8 @@ class ZteRouterApi:
         Uses a lock to prevent concurrent logins and avoids repeated logins within the same update cycle.
         """
         async with self._auth_lock:
+            if self._auth_failed:
+                raise ZteAuthError("The router rejected the password")
             if force:
                 self._mark_session_stale()
 
@@ -1097,7 +1247,11 @@ class ZteRouterApi:
                 self._goform_session = None
 
             await self.async_init_session()
-            await self.async_login()
+            try:
+                await self.async_login()
+            except ZteAuthError:
+                self._auth_failed = True
+                raise
 
     # --------------------------------------------------------------------
     # ubus caller with automatic re-login on -32002
@@ -1147,19 +1301,10 @@ class ZteRouterApi:
 
         url = self._ubus_url()
         try:
-            try:
-                sid_preview = (session_id or "")[:8]
-            except Exception:
-                sid_preview = ""
             service = str(call.get("service") or "")
             method = str(call.get("method") or "")
 
-            _LOGGER.debug(
-                "ubus call: service=%s method=%s sid=%s",
-                service,
-                method,
-                sid_preview,
-            )
+            _LOGGER.debug("ubus call: service=%s method=%s", service, method)
             headers = dict(self._base_headers)
             # Match WebUI behavior: Z-Mode=1 only for authenticated calls
             if z_mode_override is not None:
@@ -1183,16 +1328,18 @@ class ZteRouterApi:
             except Exception:
                 pass
 
-            async with self._session.post(
-                url,
+            async with self._request(
+                self._session, "POST", url,
                 data=json.dumps(req, separators=(",", ":")),
                 headers=headers,
                 timeout=10,
             ) as resp:
                 resp.raise_for_status()
                 res_list = await resp.json(content_type=None)
+        except ZteTlsError:
+            raise
         except Exception as exc:
-            _LOGGER.warning("HTTP error while calling ubus: %s", exc)
+            _LOGGER.warning("HTTP error while calling ubus: %s", type(exc).__name__)
 
             # Handle TCP reset-by-peer (errno 104) with a single retry
             if retry_on_connreset_104 and self._is_conn_reset_104(exc):
@@ -1202,9 +1349,11 @@ class ZteRouterApi:
 
                 try:
                     await self._async_ensure_logged_in(force=True)
+                except ZteTlsError:
+                    raise
                 except Exception as exc2:
-                    _LOGGER.error("Re-login failed after 104: %s", exc2)
-                    return {"success": False, "data": None, "error": {"message": str(exc2)}}
+                    _LOGGER.error("Re-login failed after 104: %s", type(exc2).__name__)
+                    return {"success": False, "data": None, "error": {"message": "login_failed"}}
 
                 return await self.async_call_ubus(
                     call,
@@ -1218,9 +1367,9 @@ class ZteRouterApi:
             # triggers a re-login (e.g. router sent HTML redirect after a browser
             # login invalidated the HA session).
             self._mark_session_stale()
-            return {"success": False, "data": None, "error": {"message": str(exc)}}
+            return {"success": False, "data": None, "error": {"message": type(exc).__name__}}
 
-        if not isinstance(res_list, list) or not res_list:
+        if not isinstance(res_list, list) or not res_list or not isinstance(res_list[0], dict):
             _LOGGER.warning("Invalid JSON from ubus – marking session as stale for re-login")
             self._mark_session_stale()
             return {"success": False, "data": None, "error": {"message": "invalid_json"}}
@@ -1237,17 +1386,15 @@ class ZteRouterApi:
         # Error case
         if "error" in res0:
             err = res0["error"]
-            code = err.get("code")
-            msg = err.get("message")
+            code = self._rpc_error_code(err)
 
             # Access denied → re-login (expected on some firmwares when session expires)
             if code == -32002 and retry_on_access_denied:
                 _LOGGER.debug(
-                    "ubus access denied: service=%s method=%s code=%s msg=%s; attempting re-login",
+                    "ubus access denied: service=%s method=%s code=%s; attempting re-login",
                     call.get("service"),
                     call.get("method"),
                     code,
-                    msg,
                 )
 
                 # Mark current session as invalid and perform a single forced re-login.
@@ -1255,9 +1402,11 @@ class ZteRouterApi:
 
                 try:
                     await self._async_ensure_logged_in(force=True)
+                except ZteTlsError:
+                    raise
                 except Exception as exc:
-                    _LOGGER.error("Re-login failed: %s", exc)
-                    return {"success": False, "data": None, "error": {"message": str(exc)}}
+                    _LOGGER.error("Re-login failed: %s", type(exc).__name__)
+                    return {"success": False, "data": None, "error": {"message": "login_failed"}}
 
                 return await self.async_call_ubus(
                     call,
@@ -1271,19 +1420,17 @@ class ZteRouterApi:
             if code == -32002:
                 # Avoid log spam: this can happen even after a re-login attempt on some firmwares.
                 _LOGGER.debug(
-                    "ubus access denied: service=%s method=%s code=%s msg=%s (no further retry)",
+                    "ubus access denied: service=%s method=%s code=%s (no further retry)",
                     call.get("service"),
                     call.get("method"),
                     code,
-                    msg,
                 )
             else:
                 _LOGGER.warning(
-                    "ubus error: service=%s method=%s code=%s msg=%s",
+                    "ubus error: service=%s method=%s code=%s",
                     call.get("service"),
                     call.get("method"),
                     code,
-                    msg,
                 )
             return {"success": False, "data": None, "error": err}
 
@@ -1307,7 +1454,6 @@ class ZteRouterApi:
         *,
         batch_name: str | None = None,
         z_mode_override: str | None = None,
-        log_raw_response: bool = True,
         retry_on_connreset_104: bool = True,
         retry_on_access_denied: bool = True,
     ) -> list[dict[str, Any]]:
@@ -1345,41 +1491,26 @@ class ZteRouterApi:
 
         url = self._ubus_url()
         try:
-            sid_preview = (session_id or "")[:8]
-            _LOGGER.debug(
-                "ubus batch call: name=%s n=%s sid=%s", batch_name or "-", len(req), sid_preview
-            )
+            _LOGGER.debug("ubus batch call: name=%s n=%s", batch_name or "-", len(req))
             headers = dict(self._base_headers)
             headers["Z-Mode"] = z_mode_override if z_mode_override is not None else "1"
             headers.setdefault("X-Requested-With", "XMLHttpRequest")
-            if _LOGGER.isEnabledFor(logging.DEBUG):
-                try:
-                    log_req = self._redact_ubus_batch_for_log(req)
-                    _LOGGER.debug("ubus batch request payload: %s", json.dumps(log_req))
-                except Exception:
-                    pass
-            async with self._session.post(
-                url,
+            async with self._request(
+                self._session, "POST", url,
                 data=json.dumps(req, separators=(",", ":")),
                 headers=headers,
                 timeout=10,
             ) as resp:
                 resp.raise_for_status()
-                raw_text = await resp.text()
-                if log_raw_response:
-                    _LOGGER.debug("ubus batch raw response: %s", raw_text)
-                else:
-                    _LOGGER.debug(
-                        "ubus batch raw response omitted: name=%s bytes=%s",
-                        batch_name or "-",
-                        len(raw_text),
-                    )
-                res_list = json.loads(raw_text)
+                # Reply bodies can include credentials, messages or identifiers.
+                res_list = json.loads(await resp.text())
                 # An optional ACL can reject a call even with a valid session.
                 if retry_on_access_denied and isinstance(res_list, list):
                     denied = required_ok = required_denied = False
                     for it in res_list:
-                        if not isinstance(it, dict) or (idx := id_to_index.get(it.get("id"))) is None:
+                        if not isinstance(it, dict) or type(it.get("id")) is not int:
+                            continue
+                        if (idx := id_to_index.get(it["id"])) is None:
                             continue
                         err = it.get("error")
                         is_denied = isinstance(err, dict) and err.get("code") == -32002
@@ -1397,18 +1528,25 @@ class ZteRouterApi:
                             calls,
                             batch_name=batch_name,
                             z_mode_override=z_mode_override,
-                            log_raw_response=log_raw_response,
                             retry_on_connreset_104=retry_on_connreset_104,
                             retry_on_access_denied=False,
                         )
+        except (ZteAuthError, ZteTlsError):
+            raise
         except Exception as exc:
-            exc_name = type(exc).__name__
             _LOGGER.warning(
-                "HTTP error while calling ubus batch '%s': %s: %s",
+                "Error while calling ubus batch '%s': %s",
                 batch_name or "-",
-                exc_name,
-                exc,
+                type(exc).__name__,
             )
+
+            # A conclusive HTTP status means the whole polling batch failed;
+            # surface it to the coordinator instead of reporting partial data.
+            status = self._http_polling_error_status(exc)
+            if status is not None:
+                if status == 403:
+                    self._mark_session_stale()
+                raise ZtePollingError(status, batch_name) from None
 
             # Handle TCP reset-by-peer (errno 104) with a single retry
             if retry_on_connreset_104 and self._is_conn_reset_104(exc):
@@ -1416,14 +1554,15 @@ class ZteRouterApi:
                 self._mark_session_stale()
                 try:
                     await self._async_ensure_logged_in(force=True)
+                except (ZteAuthError, ZteTlsError):
+                    raise
                 except Exception as exc2:
-                    _LOGGER.error("Re-login failed after 104 during batch: %s", exc2)
-                    return [{"success": False, "data": None, "error": {"message": str(exc2)}} for _ in calls]
+                    _LOGGER.error("Re-login failed after 104 during batch: %s", type(exc2).__name__)
+                    return [{"success": False, "data": None, "error": {"message": "login_failed"}} for _ in calls]
                 return await self.async_call_ubus_batch(
                     calls,
                     batch_name=batch_name,
                     z_mode_override=z_mode_override,
-                    log_raw_response=log_raw_response,
                     retry_on_connreset_104=False,
                     retry_on_access_denied=retry_on_access_denied,
                 )
@@ -1432,7 +1571,7 @@ class ZteRouterApi:
             # triggers a re-login (e.g. router sent HTML redirect after a browser
             # login invalidated the HA session).
             self._mark_session_stale()
-            return [{"success": False, "data": None, "error": {"message": str(exc)}} for _ in calls]
+            return [{"success": False, "data": None, "error": {"message": type(exc).__name__}} for _ in calls]
 
         if not isinstance(res_list, list):
             _LOGGER.warning("Invalid JSON from ubus batch – marking session as stale for re-login")
@@ -1446,7 +1585,7 @@ class ZteRouterApi:
             if not isinstance(item, dict):
                 continue
             rpc_id = item.get("id")
-            if rpc_id not in id_to_index:
+            if type(rpc_id) is not int or rpc_id not in id_to_index:
                 continue
             idx = id_to_index[rpc_id]
 
@@ -1465,7 +1604,24 @@ class ZteRouterApi:
                     error["ubus_status"] = result[0]
                 out[idx] = {"success": False, "data": None, "error": error}
 
+        _LOGGER.debug("ubus batch response: name=%s successful=%s/%s",
+                      batch_name or "-", sum(item["success"] for item in out), len(out))
         return out
+
+    @staticmethod
+    def _rpc_error_code(error: Any) -> int | None:
+        code = error.get("code") if isinstance(error, dict) else None
+        return code if type(code) is int else None
+
+    @staticmethod
+    def _read_payload(result: dict[str, Any]) -> dict[str, Any]:
+        data = result.get("data")
+        return data if result.get("success") and isinstance(data, dict) else {}
+
+    @classmethod
+    def _read_uci_values(cls, result: dict[str, Any]) -> dict[str, Any]:
+        values = cls._read_payload(result).get("values")
+        return values if isinstance(values, dict) else {}
 
     @staticmethod
     def _batch_call_name(call: dict[str, Any]) -> str:
@@ -1613,13 +1769,11 @@ class ZteRouterApi:
         """Execute an action while the shared router request lock is held."""
         res = await self.async_call_ubus(call, z_mode_override=z_mode_override)
         if not res.get("success"):
-            err = res.get("error") or {}
             _LOGGER.warning(
-                "ZTE action ubus failed: service=%s method=%s code=%s msg=%s",
+                "ZTE action ubus failed: service=%s method=%s code=%s",
                 call.get("service"),
                 call.get("method"),
-                err.get("code"),
-                err.get("message") or err,
+                self._rpc_error_code(res.get("error")),
             )
             return False
 
@@ -1629,10 +1783,9 @@ class ZteRouterApi:
                 result = str(data.get("result")).lower()
                 if result in {"failure", "fail", "false"}:
                     _LOGGER.warning(
-                        "ZTE action returned failure: service=%s method=%s result=%s",
+                        "ZTE action returned failure: service=%s method=%s",
                         call.get("service"),
                         call.get("method"),
-                        data,
                     )
                     return False
             return True
@@ -1664,12 +1817,12 @@ class ZteRouterApi:
         service = action.get("service")
         method = action.get("method")
         if not service or not method:
-            _LOGGER.warning("Invalid action definition (missing service/method): %s", action)
+            _LOGGER.warning("Invalid action definition: missing service/method")
             return False
 
         params = action.get("params")
         if params is not None and not isinstance(params, dict):
-            _LOGGER.warning("Invalid action definition (params must be dict): %s", action)
+            _LOGGER.warning("Invalid action definition: params must be a dict")
             return False
 
         call = self.build_ubus_call(service, method, params)
@@ -1681,10 +1834,7 @@ class ZteRouterApi:
             if isinstance(success_values, (list, tuple, set)):
                 success_values = {str(x) for x in success_values}
             else:
-                _LOGGER.warning(
-                    "Invalid action definition (success_values must be list/tuple/set): %s",
-                    action,
-                )
+                _LOGGER.warning("Invalid action definition: success_values must be list/tuple/set")
                 success_values = None
 
         async with self._request_lock:
@@ -1696,7 +1846,7 @@ class ZteRouterApi:
                         "ZTE action re-login failed before write: service=%s method=%s error=%s",
                         service,
                         method,
-                        exc,
+                        type(exc).__name__,
                     )
                     return False
 
@@ -1725,7 +1875,8 @@ class ZteRouterApi:
         """Never replay an update command after an ambiguous transport failure."""
         result = await self.async_call_ubus(call, retry_on_connreset_104=False)
         if not result.get("success"):
-            _LOGGER.warning("Firmware command %s failed: %s", call["method"], result.get("error"))
+            _LOGGER.warning("Firmware command %s failed (code=%s)", call["method"],
+                            self._rpc_error_code(result.get("error")))
             return False
         data = result.get("data")
         if isinstance(data, dict) and "result" in data:
@@ -1780,6 +1931,8 @@ class ZteRouterApi:
         if self._api_mode == "goform":
             try:
                 return await self._async_goform_update_fast()
+            except ZteTlsError:
+                raise
             except Exception as exc:
                 _LOGGER.warning("GoForm fast update failed, retrying with re-login: %s", exc)
                 self._mark_session_stale()
@@ -1804,16 +1957,11 @@ class ZteRouterApi:
         if not isinstance(results, list) or len(results) != 3:
             return None
 
-        wan_res, wwandst_res, device_res = results
-        wan = wan_res.get("data") or {}
-        wwandst = wwandst_res.get("data") or {}
-        device = device_res.get("data") or {}
-
-        return {
-            "wan": wan,
-            "wwandst": wwandst,
-            "device": device,
+        data = {
+            key: self._read_payload(result)
+            for key, result in zip(("wan", "wwandst", "device"), results, strict=True)
         }
+        return data if any(data.values()) else None
 
 
 
@@ -1887,7 +2035,7 @@ class ZteRouterApi:
         calls.append(self.build_ubus_call("zwrt_router.api", "router_get_user_list_num"))
         results = await self.async_call_ubus_batch(
             calls, batch_name="network_clients", z_mode_override="0",
-            log_raw_response=False, retry_on_access_denied=False,
+            retry_on_access_denied=False,
         )
         if len(results) != len(calls) or not results[-1].get("success"):
             return None
@@ -1931,12 +2079,12 @@ class ZteRouterApi:
         _LOGGER.debug("Read network client snapshot: count=%s complete=%s", len(clients), complete)
         return {"clients": clients, "complete": complete, "observed_at": datetime.now(timezone.utc)}
 
-    async def async_update_all(self) -> dict[str, Any]:
+    async def async_update_all(self) -> dict[str, Any] | None:
         """Fetch all relevant router data for Home Assistant in one go."""
         async with self._request_lock:
             return await self._async_update_all_locked()
 
-    async def _async_update_all_locked(self) -> dict[str, Any]:
+    async def _async_update_all_locked(self) -> dict[str, Any] | None:
         """Fetch all data while the shared router request lock is held."""
         if not self._logged_in:
             await self._async_ensure_logged_in()
@@ -1944,6 +2092,8 @@ class ZteRouterApi:
         if self._api_mode == "goform":
             try:
                 return await self._async_goform_update_all()
+            except ZteTlsError:
+                raise
             except Exception as exc:
                 _LOGGER.warning("GoForm full update failed, retrying with re-login: %s", exc)
                 self._mark_session_stale()
@@ -1952,7 +2102,7 @@ class ZteRouterApi:
 
         core_batch_calls = [
             {"service": "zte_nwinfo_api", "method": "nwinfo_get_netinfo"},
-            {"service": "zwrt_wlan", "method": "report"},
+            {"service": "zwrt_wlan", "method": "report", "optional": True},
             {
                 "service": "uci", "method": "get", "optional": True,
                 "params": {"config": "wireless", "section": "zte_mbb"},
@@ -2029,37 +2179,28 @@ class ZteRouterApi:
             ],
             batch_name="firmware_gnss",
             z_mode_override="0",
-            log_raw_response=False,
             retry_on_access_denied=False,
         )
-        # Coordinates are private; never put the metadata batch into raw debug logs.
         firmware_res, gnss_res = metadata_results
-        firmware = firmware_res.get("data")
-        if not firmware_res.get("success") or not isinstance(firmware, dict):
-            firmware = None
-        gnss = gnss_res.get("data")
-        gnss = gnss.get("values") if gnss_res.get("success") and isinstance(gnss, dict) else None
-        if not isinstance(gnss, dict):
-            gnss = {}
-        # SMS reads need Z-Mode=0 on this firmware. Keep them batched, but do
-        # not dump raw SMS bodies to debug logs.
+        firmware = self._read_payload(firmware_res) or None
+        gnss = self._read_uci_values(gnss_res)
+        # SMS reads need Z-Mode=0 on this firmware.
         sms_results = await self.async_call_ubus_batch(
             sms_batch_calls,
             batch_name="sms",
             z_mode_override="0",
-            log_raw_response=False,
         )
 
         self._log_batch_failures("monthly", monthly_batch_calls, monthly_results)
         self._log_batch_failures("sms", sms_batch_calls, sms_results)
 
+        if not any(self._read_payload(result) for result in
+                   (*core_results, *monthly_results, *metadata_results, *sms_results)):
+            return None
+
         wwandst_monthly_res, monthlimit_res, clearday_res = monthly_results
-        data_limit = monthlimit_res.get("data")
-        if not monthlimit_res.get("success") or not isinstance(data_limit, dict):
-            data_limit = {}
-        traffic_reset = clearday_res.get("data")
-        if not clearday_res.get("success") or not isinstance(traffic_reset, dict):
-            traffic_reset = {}
+        data_limit = self._read_payload(monthlimit_res)
+        traffic_reset = self._read_payload(clearday_res)
 
         results = [*core_results, wwandst_monthly_res, *sms_results]
         (
@@ -2082,15 +2223,17 @@ class ZteRouterApi:
             sms_capacity_res,
         ) = results
 
-        wan = wan_res.get("data") or {}
-        sim_info = sim_info_res.get("data") or {}
-        user_list_num = user_list_num_res.get("data") or {}
+        wan = self._read_payload(wan_res)
+        sim_info = self._read_payload(sim_info_res)
+        user_list_num = self._read_payload(user_list_num_res)
         network_clients = None
         if self.track_clients:
             try:
                 network_clients = await self._async_read_network_clients_locked(
                     user_list_num if user_list_num_res.get("success") else None
                 )
+            except ZteTlsError:
+                raise
             except Exception:
                 # Client tracking is optional; do not fail unrelated sensors/SMS.
                 _LOGGER.debug("Network client snapshot unavailable")
@@ -2100,18 +2243,18 @@ class ZteRouterApi:
             elif snapshot_ok and self._client_snapshot_ok is False:
                 _LOGGER.info("Network client tracking recovered")
             self._client_snapshot_ok = snapshot_ok
-        common_config = (uci_common_res.get("data") or {}).get("values") or {}
-        self._update_sms_encryption_from_device(common_config, dev_res.get("data") or {})
-        odu_led = odu_led_res.get("data") or {}
-        wifi_module = (wifi_module_res.get("data") or {}).get("values") or {}
-        wifi_main_2g = (uci_wifi_2g_res.get("data") or {}).get("values") or {}
-        wifi_main_5g = (uci_wifi_5g_res.get("data") or {}).get("values") or {}
-        wwandst = wwandst_res.get("data") or {}
-        wwaniface = wwaniface_res.get("data") or {}
-        wwandst_monthly = wwandst_monthly_res.get("data") or {}
-        sms_payload = sms_res.get("data") or {}
-        sms_capacity = self._normalize_sms_capacity(sms_capacity_res.get("data"))
-        raw_messages = sms_payload.get("messages") or []
+        common_config = self._read_uci_values(uci_common_res)
+        device = self._read_payload(dev_res)
+        self._update_sms_encryption_from_device(common_config, device)
+        odu_led = self._read_payload(odu_led_res)
+        wifi_module = self._read_uci_values(wifi_module_res)
+        wifi_main_2g = self._read_uci_values(uci_wifi_2g_res)
+        wifi_main_5g = self._read_uci_values(uci_wifi_5g_res)
+        wwandst = self._read_payload(wwandst_res)
+        wwaniface = self._read_payload(wwaniface_res)
+        wwandst_monthly = self._read_payload(wwandst_monthly_res)
+        sms_capacity = self._normalize_sms_capacity(self._read_payload(sms_capacity_res))
+        raw_messages = self._read_payload(sms_res).get("messages")
         sms_messages: list[dict[str, Any]] = []
         if isinstance(raw_messages, list):
             for msg in raw_messages:
@@ -2119,20 +2262,29 @@ class ZteRouterApi:
                     continue
                 sms_messages.append(self._parse_sms_message(msg))
 
-        netinfo = netinfo_res.get("data") or {}
+        netinfo = self._read_payload(netinfo_res)
         bands_summary, total_bw_mhz = self._compute_bands_and_bw(netinfo)
 
-        wlan = wlan_res.get("data") or {}
+        wlan = self._read_payload(wlan_res)
+        # A missing report alone does not rule out WLAN on other firmwares.
+        # A zero client count alone also means nothing when the radio is idle.
+        wifi_unavailable = (
+            "zwrt_wlan.report" in self._optional_ubus_retry_at
+            and str(user_list_num.get("wireless_num")) == "0"
+            and all(res.get("success") for res in (wifi_module_res, uci_wifi_2g_res, uci_wifi_5g_res))
+            and not (wlan or wifi_module or wifi_main_2g or wifi_main_5g)
+        )
 
         return {
             "netinfo": netinfo,
             "wlan": wlan,
+            "wifi_available": not wifi_unavailable,
             "wifi_module": wifi_module,
             "wifi_main_2g": wifi_main_2g,
             "wifi_main_5g": wifi_main_5g,
             "odu_led": odu_led,
-            "thermal": temp_res.get("data"),
-            "device": dev_res.get("data"),
+            "thermal": self._read_payload(temp_res) or None,
+            "device": device or None,
             "sim_info": sim_info,
             "common_config": common_config,
             "wan": wan,
@@ -2146,6 +2298,7 @@ class ZteRouterApi:
             "firmware": firmware,
             "gnss": gnss,
             "sms": {
+                "inbox_available": isinstance(raw_messages, list),
                 "messages": sms_messages,
                 "latest": sms_messages[0] if sms_messages else None,
                 "capacity": sms_capacity,

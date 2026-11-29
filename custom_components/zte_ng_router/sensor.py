@@ -27,113 +27,117 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.util import dt as dt_util
 
-from .const import DOMAIN, CONF_NAME
+from .const import DOMAIN, CONF_NAME, CONF_SMS_LEGACY_PREVIEW
+from .wifi import wifi_flag, wifi_master_state
 
 
-# key, name, device_class, unit, state_class
+WIFI_SENSOR_KEYS = frozenset({"wifi_onoff", "main2g_ssid", "main5g_ssid", "radio_off", "connected_wifi_devices"})
+
+
+# key / translation_key, device_class, unit, state_class
 SENSOR_DEFS = [
     # General network info
-    ("network_provider", "Network Provider", None, None, None),
-    ("connection_type", "Connection Type", None, None, None),
+    ("network_provider", None, None, None),
+    ("connection_type", None, None, None),
 
     # Wi-Fi (public zwrt_wlan/report)
-    ("wifi_onoff", "WiFi Enabled", None, None, None),
-    ("main2g_ssid", "WiFi 2.4 GHz SSID", None, None, None),
-    ("main5g_ssid", "WiFi 5 GHz SSID", None, None, None),
+    ("wifi_onoff", None, None, None),
+    ("main2g_ssid", None, None, None),
+    ("main5g_ssid", None, None, None),
 
     # Net identifiers / locks
-    ("signalbar", "Signal Bars", None, None, SensorStateClass.MEASUREMENT),
-    ("rmcc", "RMCC", None, None, None),
-    ("rmnc", "RMNC", None, None, None),
-    ("nr_active_band", "NR Active Band", None, None, None),
-    ("lte_primary_band", "LTE Primary Band", None, None, None),
-    ("nr5g_cell_id", "NR5G Cell ID", None, None, None),
-    ("lac_code", "LAC Code", None, None, None),
-    ("lte_band_lock", "LTE Band Lock", None, None, None),
-    ("gw_band_lock", "GW Band Lock", None, None, None),
+    ("signalbar", None, None, SensorStateClass.MEASUREMENT),
+    ("rmcc", None, None, None),
+    ("rmnc", None, None, None),
+    ("nr_active_band", None, None, None),
+    ("lte_primary_band", None, None, None),
+    ("nr5g_cell_id", None, None, None),
+    ("lac_code", None, None, None),
+    ("lte_band_lock", None, None, None),
+    ("gw_band_lock", None, None, None),
 
     # Bands and total bandwidth
-    ("bands_summary", "Bands", None, None, None),
-    ("total_bandwidth", "Total Bandwidth", None, "MHz", SensorStateClass.MEASUREMENT),
+    ("bands_summary", None, None, None),
+    ("total_bandwidth", None, "MHz", SensorStateClass.MEASUREMENT),
 
     # Primary RSRP (LTE preferred, NR fallback)
     #("primary_rsrp", "Primary RSRP", None, "dBm", SensorStateClass.MEASUREMENT),
 
     # LTE metrics
-    ("lte_pci", "LTE PCI", None, None, None),
-    ("lte_earfcn", "LTE EARFCN", None, None, None),
-    ("lte_rsrp", "LTE RSRP", None, "dBm", SensorStateClass.MEASUREMENT),
-    ("lte_rsrq", "LTE RSRQ", None, "dB", SensorStateClass.MEASUREMENT),
-    ("lte_sinr", "LTE SINR", None, "dB", SensorStateClass.MEASUREMENT),
-    ("lte_rssi", "LTE RSSI", None, "dBm", SensorStateClass.MEASUREMENT),
+    ("lte_pci", None, None, None),
+    ("lte_earfcn", None, None, None),
+    ("lte_rsrp", None, "dBm", SensorStateClass.MEASUREMENT),
+    ("lte_rsrq", None, "dB", SensorStateClass.MEASUREMENT),
+    ("lte_sinr", None, "dB", SensorStateClass.MEASUREMENT),
+    ("lte_rssi", None, "dBm", SensorStateClass.MEASUREMENT),
 
     # NR / 5G metrics
-    ("nr_pci", "NR PCI", None, None, None),
-    ("nr_arfcn", "NR ARFCN", None, None, None),
-    ("nr_rsrp", "NR RSRP", None, "dBm", SensorStateClass.MEASUREMENT),
-    ("nr_rsrq", "NR RSRQ", None, "dB", SensorStateClass.MEASUREMENT),
-    ("nr_sinr", "NR SINR", None, "dB", SensorStateClass.MEASUREMENT),
-    ("nr_rssi", "NR RSSI", None, "dBm", SensorStateClass.MEASUREMENT),
+    ("nr_pci", None, None, None),
+    ("nr_arfcn", None, None, None),
+    ("nr_rsrp", None, "dBm", SensorStateClass.MEASUREMENT),
+    ("nr_rsrq", None, "dB", SensorStateClass.MEASUREMENT),
+    ("nr_sinr", None, "dB", SensorStateClass.MEASUREMENT),
+    ("nr_rssi", None, "dBm", SensorStateClass.MEASUREMENT),
 
     # WAN / system
-    ("wan_ipv4", "WAN IPv4", None, None, None),
-    ("wan_ipv6", "WAN IPv6", None, None, None),
-    ("wan_status", "WAN Status", None, None, None),
-    ("wan_link_state", "WAN Link State", None, None, None),
-    ("modem_main_state", "Modem Main State", None, None, None),
-    ("radio_off", "Radio Off", None, None, None),
-    ("hightemp_datalimit_status", "High Temperature Limit Status", None, None, None),
-    ("5g_modem_temperature", "5G Modem Temperature", SensorDeviceClass.TEMPERATURE,
+    ("wan_ipv4", None, None, None),
+    ("wan_ipv6", None, None, None),
+    ("wan_status", None, None, None),
+    ("wan_link_state", None, None, None),
+    ("modem_main_state", None, None, None),
+    ("radio_off", None, None, None),
+    ("hightemp_datalimit_status", None, None, None),
+    ("5g_modem_temperature", SensorDeviceClass.TEMPERATURE,
      UnitOfTemperature.CELSIUS, SensorStateClass.MEASUREMENT),
-    ("modem_temperature", "Modem Temperature", SensorDeviceClass.TEMPERATURE,
+    ("modem_temperature", SensorDeviceClass.TEMPERATURE,
      UnitOfTemperature.CELSIUS, SensorStateClass.MEASUREMENT),
-    ("pa_temp_level", "PA Temp Level", None, None, None),
-    ("tj_temp_level", "TJ Temp Level", None, None, None),
-    ("connected_lan_devices", "Connected LAN Devices", None, None, SensorStateClass.MEASUREMENT),
-    ("connected_wifi_devices", "Connected WiFi Devices", None, None, SensorStateClass.MEASUREMENT),
-    ("download_rate", "Download Rate", SensorDeviceClass.DATA_RATE, UnitOfDataRate.BITS_PER_SECOND, SensorStateClass.MEASUREMENT),
-    ("upload_rate", "Upload Rate", SensorDeviceClass.DATA_RATE, UnitOfDataRate.BITS_PER_SECOND, SensorStateClass.MEASUREMENT),
-    ("monthly_download_mb", "Monthly Download", SensorDeviceClass.DATA_SIZE, UnitOfInformation.BYTES, SensorStateClass.MEASUREMENT),
-    ("monthly_upload_mb", "Monthly Upload", SensorDeviceClass.DATA_SIZE, UnitOfInformation.BYTES, SensorStateClass.MEASUREMENT),
-    ("daily_download", "Daily Download", SensorDeviceClass.DATA_SIZE,
+    ("pa_temp_level", None, None, None),
+    ("tj_temp_level", None, None, None),
+    ("connected_lan_devices", None, None, SensorStateClass.MEASUREMENT),
+    ("connected_wifi_devices", None, None, SensorStateClass.MEASUREMENT),
+    ("download_rate", SensorDeviceClass.DATA_RATE, UnitOfDataRate.BITS_PER_SECOND, SensorStateClass.MEASUREMENT),
+    ("upload_rate", SensorDeviceClass.DATA_RATE, UnitOfDataRate.BITS_PER_SECOND, SensorStateClass.MEASUREMENT),
+    ("monthly_download_mb", SensorDeviceClass.DATA_SIZE, UnitOfInformation.BYTES, SensorStateClass.TOTAL_INCREASING),
+    ("monthly_upload_mb", SensorDeviceClass.DATA_SIZE, UnitOfInformation.BYTES, SensorStateClass.TOTAL_INCREASING),
+    ("daily_download", SensorDeviceClass.DATA_SIZE,
      UnitOfInformation.BYTES, SensorStateClass.TOTAL_INCREASING),
-    ("daily_upload", "Daily Upload", SensorDeviceClass.DATA_SIZE,
+    ("daily_upload", SensorDeviceClass.DATA_SIZE,
      UnitOfInformation.BYTES, SensorStateClass.TOTAL_INCREASING),
-    ("data_limit_enabled", "Data Limit Enabled", None, None, None),
-    ("data_limit_type", "Data Limit Type", None, None, None),
-    ("data_limit_value", "Data Limit Value", None, None, None),
-    ("data_limit_warning_percent", "Data Limit Warning Threshold", None, PERCENTAGE,
+    ("data_limit_enabled", None, None, None),
+    ("data_limit_type", None, None, None),
+    ("data_limit_value", None, None, None),
+    ("data_limit_warning_percent", None, PERCENTAGE,
      SensorStateClass.MEASUREMENT),
-    ("data_limit_exceeded", "Data Limit Exceeded", None, None, None),
-    ("traffic_auto_reset", "Traffic Auto Reset Enabled", None, None, None),
-    ("traffic_reset_day", "Traffic Reset Day", None, None, None),
-    ("rx_packet_errors", "Received Packet Errors", None, None, SensorStateClass.TOTAL_INCREASING),
-    ("tx_packet_errors", "Transmitted Packet Errors", None, None, SensorStateClass.TOTAL_INCREASING),
-    ("rx_packet_drops", "Received Packet Drops", None, None, SensorStateClass.TOTAL_INCREASING),
-    ("tx_packet_drops", "Transmitted Packet Drops", None, None, SensorStateClass.TOTAL_INCREASING),
-    ("sms_count", "SMS Count", None, None, SensorStateClass.MEASUREMENT),
-    ("sms_unread_total", "SMS Unread", None, None, SensorStateClass.MEASUREMENT),
-    ("sms_nv_total", "SMS NV Total", None, None, SensorStateClass.MEASUREMENT),
-    ("sms_sim_total", "SMS SIM Total", None, None, SensorStateClass.MEASUREMENT),
-    ("sms_nv_used_total", "SMS NV Used", None, None, SensorStateClass.MEASUREMENT),
-    ("sms_latest", "Latest SMS", None, None, None),
-    ("connected_time", "Connected Since", SensorDeviceClass.TIMESTAMP,
+    ("data_limit_exceeded", None, None, None),
+    ("traffic_auto_reset", None, None, None),
+    ("traffic_reset_day", None, None, None),
+    ("rx_packet_errors", None, None, SensorStateClass.TOTAL_INCREASING),
+    ("tx_packet_errors", None, None, SensorStateClass.TOTAL_INCREASING),
+    ("rx_packet_drops", None, None, SensorStateClass.TOTAL_INCREASING),
+    ("tx_packet_drops", None, None, SensorStateClass.TOTAL_INCREASING),
+    ("sms_count", None, None, SensorStateClass.MEASUREMENT),
+    ("sms_unread_total", None, None, SensorStateClass.MEASUREMENT),
+    ("sms_nv_total", None, None, SensorStateClass.MEASUREMENT),
+    ("sms_sim_total", None, None, SensorStateClass.MEASUREMENT),
+    ("sms_nv_used_total", None, None, SensorStateClass.MEASUREMENT),
+    ("sms_latest", None, None, None),
+    ("connected_time", SensorDeviceClass.TIMESTAMP,
      None, None),
-    ("hardware_version", "Hardware Version", None, None, None),
-    ("wa_inner_version", "WA Inner Version", None, None, None),
-    ("cpu_usage", "CPU Usage", None, PERCENTAGE, SensorStateClass.MEASUREMENT),
-    ("ram_usage", "RAM Usage", None, PERCENTAGE, SensorStateClass.MEASUREMENT),
-    ("cpu_temp", "CPU Temperature", SensorDeviceClass.TEMPERATURE,
+    ("hardware_version", None, None, None),
+    ("wa_inner_version", None, None, None),
+    ("cpu_usage", None, PERCENTAGE, SensorStateClass.MEASUREMENT),
+    ("ram_usage", None, PERCENTAGE, SensorStateClass.MEASUREMENT),
+    ("cpu_temp", SensorDeviceClass.TEMPERATURE,
      UnitOfTemperature.CELSIUS, SensorStateClass.MEASUREMENT),
-    ("uptime", "Device Started", SensorDeviceClass.TIMESTAMP,
+    ("uptime", SensorDeviceClass.TIMESTAMP,
      None, None),
-    ("firmware_update_status", "Firmware Update Status", None, None, None),
-    ("firmware_latest_version", "Firmware Latest Version", None, None, None),
-    ("firmware_download_progress", "Firmware Download Progress", None, PERCENTAGE,
+    ("firmware_update_status", None, None, None),
+    ("firmware_latest_version", None, None, None),
+    ("firmware_download_progress", None, PERCENTAGE,
      SensorStateClass.MEASUREMENT),
-    ("gnss_latitude", "GNSS Latitude", None, DEGREE, None),
-    ("gnss_longitude", "GNSS Longitude", None, DEGREE, None),
-    ("gnss_fix", "GNSS Fix", None, None, None),
+    ("gnss_latitude", None, DEGREE, None),
+    ("gnss_longitude", None, DEGREE, None),
+    ("gnss_fix", None, None, None),
 ]
 
 
@@ -478,14 +482,11 @@ def _parse_sms_date(raw: Any) -> str | None:
         return txt
 
 
-def _truncate_text(value: Any, max_len: int = 240) -> str | None:
-    """Limit long SMS content so entity state/attributes stay compact."""
-    txt = _as_text(value)
-    if txt is None:
-        return None
-    if len(txt) <= max_len:
-        return txt
-    return f"{txt[:max_len - 3]}..."
+def _truncate_text(value: Any, max_len: int) -> str | None:
+    text = _as_text(value)
+    if text is not None and len(text) > max_len:
+        return f"{text[:max_len - 3]}..."
+    return text
 
 
 def _seconds_ago_to_datetime(value: Any) -> datetime | None:
@@ -526,7 +527,6 @@ def _extract_value(data: dict[str, Any], key: str) -> Any:
     """Map a logical key to a value inside the aggregated API data."""
     netinfo = data.get("netinfo") or {}
     wlan = data.get("wlan") or {}
-    wifi_module = data.get("wifi_module") or {}
     thermal = data.get("thermal") or {}
     device = data.get("device") or {}
     sim_info = data.get("sim_info") or {}
@@ -551,11 +551,7 @@ def _extract_value(data: dict[str, Any], key: str) -> Any:
 
     # Wi-Fi master switch follows the WebUI source: UCI wireless.zte_mbb.
     if key == "wifi_onoff":
-        v = wifi_module.get("wifi_onoff", wlan.get("wifi_onoff"))
-        if v is None:
-            return None
-        # Router returns "0"/"1" strings
-        return str(v) == "1"
+        return wifi_master_state(data)
 
     if key == "main2g_ssid":
         return wlan.get("main2g_ssid")
@@ -690,21 +686,19 @@ def _extract_value(data: dict[str, Any], key: str) -> Any:
         # Newer UBUS firmwares expose radio state through zwrt_wlan.report,
         # not the older GoForm RadioOff field. Treat Wi-Fi off as radio off;
         # otherwise use per-band disabled flags when present.
-        radio_off = wlan.get("RadioOff")
+        radio_off = wifi_flag(wlan.get("RadioOff"))
         if radio_off is not None:
-            return str(radio_off) == "1"
+            return radio_off
 
-        wifi_onoff = wifi_module.get("wifi_onoff", wlan.get("wifi_onoff"))
-        if wifi_onoff is not None and str(wifi_onoff) == "0":
+        wifi_onoff = wifi_master_state(data)
+        if wifi_onoff is False:
             return True
 
-        radio2_disabled = wlan.get("radio2_disabled")
-        radio5_disabled = wlan.get("radio5_disabled")
-        if radio2_disabled is not None or radio5_disabled is not None:
-            return str(radio2_disabled) == "1" and str(radio5_disabled) == "1"
-
-        if wifi_onoff is not None:
-            return False if str(wifi_onoff) == "1" else None
+        radio_states = (wifi_flag(wlan.get("radio2_disabled")), wifi_flag(wlan.get("radio5_disabled")))
+        if radio_states == (True, True):
+            return True
+        if False in radio_states or wifi_onoff is True:
+            return False
         return None
 
     if key == "hightemp_datalimit_status":
@@ -865,11 +859,9 @@ def _extract_value(data: dict[str, Any], key: str) -> Any:
         latest = sms.get("latest")
         if not isinstance(latest, dict):
             return None
-        number = _as_text(latest.get("number")) or "Unknown"
-        sms_date = _parse_sms_date(latest.get("date")) or _as_text(latest.get("date"))
-        if sms_date:
-            return f"{number} @ {sms_date}"
-        return number
+        # Only the timestamp: the sender's number and the text must not end up in
+        # the state (and thereby the recorder). See the ``sms_received`` event.
+        return _parse_sms_date(latest.get("date")) or _as_text(latest.get("date"))
 
     if key == "connected_time":
         # Represent the current session as the timestamp when the connection started.
@@ -931,7 +923,7 @@ async def async_setup_entry(
     router_name: str = data["name"]  # name given in config flow
 
     entities: list[ZteNgRouterSensor] = []
-    for key, name, dev_class, unit, state_class in SENSOR_DEFS:
+    for key, dev_class, unit, state_class in SENSOR_DEFS:
         use_coordinator = (
             coordinator_fast
             if coordinator_fast is not None and key in FAST_SENSOR_KEYS
@@ -944,10 +936,10 @@ async def async_setup_entry(
                 entry_id=entry.entry_id,
                 router_name=router_name,
                 key=key,
-                name=name,
                 device_class=dev_class,
                 unit=unit,
                 state_class=state_class,
+                sms_legacy_preview=entry.options.get(CONF_SMS_LEGACY_PREVIEW, False),
             )
         )
 
@@ -958,6 +950,7 @@ class ZteNgRouterSensor(CoordinatorEntity, SensorEntity):
     """Single ZTE NG Router sensor entity reading from the coordinator."""
 
     _attr_should_poll = False
+    _attr_has_entity_name = True
 
     def __init__(
         self,
@@ -965,18 +958,19 @@ class ZteNgRouterSensor(CoordinatorEntity, SensorEntity):
         entry_id: str,
         router_name: str,
         key: str,
-        name: str,
         device_class: SensorDeviceClass | None,
         unit: str | None,
         state_class: SensorStateClass | None,
+        *,
+        sms_legacy_preview: bool = False,
     ) -> None:
         super().__init__(coordinator)
         self._key = key
+        self._sms_legacy_preview = sms_legacy_preview
         self._stable_timestamp: datetime | None = None
         self._last_relative_seconds: float | None = None
 
-        # Entity name: "<Router name> <Sensor name>"
-        self._attr_name = f"{router_name} {name}"
+        self._attr_translation_key = key
 
         # unique_id includes entry_id so multiple routers can coexist
         self._attr_unique_id = f"{entry_id}_{key}"
@@ -1001,10 +995,22 @@ class ZteNgRouterSensor(CoordinatorEntity, SensorEntity):
         )
 
     @property
+    def available(self) -> bool:
+        if self._key in WIFI_SENSOR_KEYS and (self.coordinator.data or {}).get("wifi_available") is False:
+            return False
+        return super().available
+
+    @property
     def native_value(self) -> Any:
         data: dict[str, Any] = self.coordinator.data or {}
         if self._key in {"connected_time", "uptime"}:
             return self._stable_relative_timestamp(data)
+        if self._key == "sms_latest" and self._sms_legacy_preview:
+            latest = (data.get("sms") or {}).get("latest")
+            if isinstance(latest, dict):
+                number = _as_text(latest.get("number")) or "Unknown"
+                date = _parse_sms_date(latest.get("date"))
+                return f"{number} @ {date}" if date else number
         return _extract_value(data, self._key)
 
     def _stable_relative_timestamp(self, data: dict[str, Any]) -> datetime | None:
@@ -1076,17 +1082,14 @@ class ZteNgRouterSensor(CoordinatorEntity, SensorEntity):
 
         if latest:
             attrs["latest_id"] = latest.get("id")
-            attrs["latest_number"] = latest.get("number")
             attrs["latest_tag"] = latest.get("tag")
             attrs["latest_date"] = _parse_sms_date(latest.get("date")) or latest.get("date")
-            attrs["latest_text"] = _truncate_text(latest.get("content_decoded"), 500)
+            if self._sms_legacy_preview:
+                attrs["latest_number"] = latest.get("number")
+                attrs["latest_text"] = _truncate_text(latest.get("content_decoded"), 500)
 
-        # Keep only a compact preview in attributes.
-        preview: list[dict[str, Any]] = []
-        for msg in messages[:5]:
-            if not isinstance(msg, dict):
-                continue
-            preview.append(
+        if self._sms_legacy_preview:
+            attrs["recent_messages"] = [
                 {
                     "id": msg.get("id"),
                     "number": msg.get("number"),
@@ -1094,6 +1097,7 @@ class ZteNgRouterSensor(CoordinatorEntity, SensorEntity):
                     "tag": msg.get("tag"),
                     "text": _truncate_text(msg.get("content_decoded"), 140),
                 }
-            )
-        attrs["recent_messages"] = preview
+                for msg in messages[:5] if isinstance(msg, dict)
+            ]
+
         return attrs
