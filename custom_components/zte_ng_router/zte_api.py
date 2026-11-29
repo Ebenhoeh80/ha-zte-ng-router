@@ -67,6 +67,16 @@ class ZteAuthError(ZteLoginRejected):
     """
 
 
+class ZtePollingError(RuntimeError):
+    """A polling request failed with a conclusive HTTP status (403 or 404)."""
+
+    def __init__(self, status: int, batch_name: str | None = None) -> None:
+        self.status = status
+        target = f" in batch '{batch_name}'" if batch_name else ""
+        label = "Forbidden" if status == 403 else "Not Found"
+        super().__init__(f"Router polling failed with HTTP {status} ({label}){target}")
+
+
 class ZteRouterApi:
     """Async low-level API wrapper for ZTE 5G routers (e.g. G5TC)."""
     _GOFORM_MAX_CONCURRENCY = 8
@@ -263,6 +273,12 @@ class ZteRouterApi:
             cur = cur.__cause__ or cur.__context__
 
         return False
+
+    @staticmethod
+    def _http_polling_error_status(exc: BaseException) -> int | None:
+        """Return 403/404 from an HTTP response error, without reading its body."""
+        status = getattr(exc, "status", None)
+        return status if status in (403, 404) else None
 
     def _mark_session_stale(self) -> None:
         """Drop authentication state before a real re-login."""
@@ -1523,6 +1539,14 @@ class ZteRouterApi:
                 batch_name or "-",
                 type(exc).__name__,
             )
+
+            # A conclusive HTTP status means the whole polling batch failed;
+            # surface it to the coordinator instead of reporting partial data.
+            status = self._http_polling_error_status(exc)
+            if status is not None:
+                if status == 403:
+                    self._mark_session_stale()
+                raise ZtePollingError(status, batch_name) from None
 
             # Handle TCP reset-by-peer (errno 104) with a single retry
             if retry_on_connreset_104 and self._is_conn_reset_104(exc):

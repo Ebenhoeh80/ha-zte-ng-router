@@ -2,6 +2,8 @@
 [![Sponsor on GitHub](https://img.shields.io/badge/%E2%9D%A4%20Sponsor%20on%20GitHub-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/Ebenhoeh80)
 ![Installation Count](https://img.shields.io/badge/dynamic/json?color=41BDF5&logo=home-assistant&label=integration%20usage&suffix=%20installs&cacheSeconds=15600&url=https://analytics.home-assistant.io/custom_integrations.json&query=$.zte_ng_router.total)
 
+[Deutsche Fassung](README.de.md)
+
 # ZTE NG Router – Home Assistant Custom Integration
 
 This integration targets **recent ZTE NG router platforms** with a shared firmware and API structure.
@@ -24,7 +26,7 @@ If you face any issue with this integration, consider contributing that informat
 
 Just click here to open HACS directly in your Homeassistant to install this custom integration.
 
-[![HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=rosenrot00&repository=ha-zte-ng-router&category=integration)
+[![HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=Ebenhoeh80&repository=ha-zte-ng-router&category=integration)
 
 ## Features
 
