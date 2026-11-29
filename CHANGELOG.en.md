@@ -4,7 +4,7 @@ English version · [Deutsche Fassung](CHANGELOG.md)
 
 ## 2026.11.6
 
-Fork release based on upstream 2026.11.5. No tags, releases, pull requests, or live changes to Home Assistant/HACS were created.
+Fork release based on upstream 2026.11.5. Published as tag `2026.11.6` with a GitHub release and HACS ZIP; no force-push, no change to upstream and no live change to Home Assistant/HACS.
 
 ### Changed
 

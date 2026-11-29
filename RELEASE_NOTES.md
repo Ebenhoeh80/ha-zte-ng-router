@@ -2,7 +2,7 @@
 
 Deutsche Fassung · [English version](RELEASE_NOTES.en.md)
 
-Dieser Fork-Release hebt den Rückstand gegenüber Upstream auf und ist für die Veröffentlichung vorbereitet. Es wurde kein Tag, kein GitHub-Release und kein Pull Request erstellt.
+Dieser Fork-Release hebt den Rückstand gegenüber Upstream auf. Er wird als Tag `2026.11.6` mit GitHub-Release und HACS-ZIP veröffentlicht. Es gab keinen Force-Push und keine Änderung an bestehenden Tags oder an Upstream.
 
 ## Inhalt
 

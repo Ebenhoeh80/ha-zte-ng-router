@@ -2,7 +2,7 @@
 
 English version · [Deutsche Fassung](RELEASE_NOTES.md)
 
-This fork release clears the backlog to upstream and is prepared for publication. No tag, GitHub release, or pull request was created.
+This fork release clears the backlog to upstream and is published as tag `2026.11.6` with a GitHub release and HACS ZIP. There was no force-push and no change to existing tags or to upstream.
 
 ## Contents
 
