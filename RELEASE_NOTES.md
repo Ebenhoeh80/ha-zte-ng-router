@@ -1,22 +1,22 @@
 # Release Notes 2026.11.6
 
-Deutsche Fassung · [English version](RELEASE_NOTES.en.md)
+[English](RELEASE_NOTES.md) · [Deutsch](RELEASE_NOTES.de.md)
 
-Dieser Fork-Release hebt den Rückstand gegenüber Upstream auf. Er wird als Tag `2026.11.6` mit GitHub-Release und HACS-ZIP veröffentlicht. Es gab keinen Force-Push und keine Änderung an bestehenden Tags oder an Upstream.
+This fork release clears the backlog to upstream and is published as tag `2026.11.6` with a GitHub release and HACS ZIP. There was no force-push and no change to existing tags or to upstream.
 
-## Inhalt
+## Contents
 
-- **Upstream 2026.11.5 übernommen:** Neun fehlende Commits bis `830b1fb` per normalem Merge; der Sponsoring-Commit des Forks bleibt erhalten (Merge-Commit `2f681be`).
-- **SMS-Datenschutz / Reauth / redigierte Diagnose:** Bereits in Upstream enthalten (`7318cdb`, `bbd496f`, `423d07d`, `dc2a461`) und unverändert übernommen. Keine forkseitige Neuerung.
-- **Vollständige Polling-Fehler bei 403/404:** Upstream bietet dafür keine Behandlung. Im Fork wurde `ZtePollingError` für UBUS-Polling-Batches ergänzt und offline getestet; kein Live-Beleg.
-- **Version 2026.11.6:** Im Manifest gesetzt; Dokumentation, Issue-Tracker und Codeowners verweisen auf `Ebenhoeh80`.
-- **HACS-ZIP `zte_ng_router.zip`:** In `hacs.json` und `.github/workflows/release-zip.yml` konfiguriert. Der Workflow baut die ZIP bei einem Tag-Push; dieser Branch enthält keinen Tag.
+- **Upstream 2026.11.5 merged:** Nine missing commits up to `830b1fb` were merged normally; the fork's sponsoring commit is preserved (merge commit `2f681be`).
+- **SMS privacy / reauth / redacted diagnostics:** Already present upstream (`7318cdb`, `bbd496f`, `423d07d`, `dc2a461`) and taken over unchanged. Not a fork-specific change.
+- **Complete polling errors on 403/404:** Upstream has no handling for this. The fork adds `ZtePollingError` for UBUS polling batches and tests it offline; no live evidence.
+- **Version 2026.11.6:** Set in the manifest; documentation, issue tracker, and codeowners point to `Ebenhoeh80`.
+- **HACS ZIP `zte_ng_router.zip`:** Configured in `hacs.json` and `.github/workflows/release-zip.yml`. The workflow builds the ZIP on a tag push; this branch contains no tag.
 
-## Dokumentation
+## Documentation
 
 - [README (DE)](README.de.md) · [README (EN)](README.md)
 - [Changelog (DE)](CHANGELOG.md) · [Changelog (EN)](CHANGELOG.en.md)
 
-## Bekannte Grenzen
+## Known limits
 
-Nur offline geprüft. Kein Router-Live-Test, keine Installation in Home Assistant oder HACS. Die 403/404-Behandlung gilt ausschließlich für UBUS-Polling-Batches.
+Offline checks only. No live router test and no installation in Home Assistant or HACS. The 403/404 handling applies only to UBUS polling batches.
