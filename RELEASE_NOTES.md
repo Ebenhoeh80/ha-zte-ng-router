@@ -15,7 +15,7 @@ This fork release clears the backlog to upstream and is published as tag `2026.1
 ## Documentation
 
 - [README (DE)](README.de.md) · [README (EN)](README.md)
-- [Changelog (DE)](CHANGELOG.md) · [Changelog (EN)](CHANGELOG.en.md)
+- [Changelog](CHANGELOG.de.md) · [Changelog (EN)](CHANGELOG.en.md)
 
 ## Known limits
 
