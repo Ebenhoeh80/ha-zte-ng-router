@@ -1,6 +1,6 @@
 # Changelog
 
-English version · [Deutsche Fassung](CHANGELOG.md)
+English version · [Deutsch](CHANGELOG.de.md)
 
 ## 2026.11.6
 

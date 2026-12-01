@@ -1,6 +1,6 @@
 # Release Notes 2026.11.6
 
-English version · [Deutsche Fassung](RELEASE_NOTES.md)
+English version · [Deutsch](RELEASE_NOTES.de.md)
 
 This fork release clears the backlog to upstream and is published as tag `2026.11.6` with a GitHub release and HACS ZIP. There was no force-push and no change to existing tags or to upstream.
 
@@ -15,7 +15,7 @@ This fork release clears the backlog to upstream and is published as tag `2026.1
 ## Documentation
 
 - [README (DE)](README.de.md) · [README (EN)](README.md)
-- [Changelog (DE)](CHANGELOG.md) · [Changelog (EN)](CHANGELOG.en.md)
+- [Changelog](CHANGELOG.de.md) · [Changelog (EN)](CHANGELOG.en.md)
 
 ## Known limits
 

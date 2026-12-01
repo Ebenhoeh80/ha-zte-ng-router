@@ -15,7 +15,7 @@ Dieser Fork-Release hebt den Rückstand gegenüber Upstream auf. Er wird als Tag
 ## Dokumentation
 
 - [README (DE)](README.de.md) · [README (EN)](README.md)
-- [Changelog (DE)](CHANGELOG.md) · [Changelog (EN)](CHANGELOG.en.md)
+- [Changelog](CHANGELOG.de.md) · [Changelog (EN)](CHANGELOG.en.md)
 
 ## Bekannte Grenzen
 
