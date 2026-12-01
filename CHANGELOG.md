@@ -1,21 +1,21 @@
 # Changelog
 
-Deutsche Fassung · [English version](CHANGELOG.en.md)
+[English](CHANGELOG.md) · [Deutsch](CHANGELOG.de.md)
 
 ## 2026.11.6
 
-Fork-Release auf Basis des Upstream-Standes 2026.11.5. Veröffentlicht als Tag `2026.11.6` mit GitHub-Release und HACS-ZIP; kein Force-Push, keine Änderung an Upstream und keine Live-Änderung an Home Assistant/HACS.
+Fork release based on upstream 2026.11.5. Published as tag `2026.11.6` with a GitHub release and HACS ZIP; no force-push, no change to upstream and no live change to Home Assistant/HACS.
 
-### Geändert
+### Changed
 
-- **Upstream-Sync:** Die neun fehlenden Commits bis `830b1fb` (Upstream-Release 2026.11.5) wurden per normalem Merge übernommen (Merge-Commit `2f681be`). Der forkspezifische Sponsoring-Commit `8d64d3a` und `.github/FUNDING.yml` bleiben erhalten. Beleg: lokale Historie des Release-Branches.
-- **Version:** `2026.11.6` in `custom_components/zte_ng_router/manifest.json`. Dokumentation, Issue-Tracker und Codeowners zeigen nun auf `Ebenhoeh80`.
-- **Sprachparität:** Neue deutsche README (`README.de.md`) mit Gegenlink in `README.md`; der HACS-Installationsbadge verweist auf `Ebenhoeh80`. Changelog und Release Notes liegen ebenfalls auf DE/EN vor.
-- **Polling-Fehler 403/404:** Bei UBUS-Polling-Batches mit HTTP 403 oder 404 wird jetzt ein expliziter `ZtePollingError` ausgelöst und vom Koordinator als vollständiger Polling-Fehler gemeldet. Bei 403 wird die Sitzung für eine erneute Anmeldung invalidiert; es wird kein Passwortfehler behauptet. **Kein Upstream-Beleg:** Upstream enthält keine 403/404-Behandlung; dies ist eine forkseitige Ergänzung, offline getestet in `tests/test_polling_http_errors.py`, nicht live an einem Router verifiziert.
-- **SMS-Datenschutz, Reauth, redigierte Diagnose:** Stammen aus Upstream (u. a. `7318cdb`, `bbd496f`, `423d07d`, `dc2a461`) und wurden unverändert übernommen. Beleg: Upstream-Commit-Historie sowie `sms_events.py`, `config_flow.py`, `diagnostics.py` und die entsprechenden README-Abschnitte. Keine neue Behauptung über Live-Verhalten.
-- **HACS-ZIP:** `zte_ng_router.zip` ist in `hacs.json` als `filename` und in `.github/workflows/release-zip.yml` als Build-Artefakt konfiguriert. Beleg: diese Dateien. Der Workflow wird durch einen Tag-Push ausgelöst; in diesem Branch wurde kein Tag erstellt.
+- **Upstream sync:** The nine missing commits up to `830b1fb` (upstream release 2026.11.5) were merged normally (merge commit `2f681be`). The fork-specific sponsoring commit `8d64d3a` and `.github/FUNDING.yml` are preserved. Evidence: local history of the release branch.
+- **Version:** `2026.11.6` in `custom_components/zte_ng_router/manifest.json`. Documentation, issue tracker, and codeowners now point to `Ebenhoeh80`.
+- **Language parity:** Added a German README (`README.de.md`) with a reciprocal link from `README.md`; the HACS install badge points to `Ebenhoeh80`. Changelog and release notes are available in DE/EN as well.
+- **Polling errors 403/404:** UBUS polling batches that fail with HTTP 403 or 404 now raise an explicit `ZtePollingError`, which the coordinator reports as a complete polling failure. For 403 the session is invalidated for a fresh login; no rejected-password claim is made. **No upstream evidence:** upstream has no 403/404 handling; this is a fork addition, tested offline in `tests/test_polling_http_errors.py`, not verified live on a router.
+- **SMS privacy, reauth, redacted diagnostics:** These come from upstream (notably `7318cdb`, `bbd496f`, `423d07d`, `dc2a461`) and were taken over unchanged. Evidence: upstream commit history plus `sms_events.py`, `config_flow.py`, `diagnostics.py`, and the corresponding README sections. No new claim about live behavior is made.
+- **HACS ZIP:** `zte_ng_router.zip` is configured as `filename` in `hacs.json` and as the build artifact in `.github/workflows/release-zip.yml`. Evidence: those files. The workflow triggers on a tag push; no tag was created in this branch.
 
-### Nicht verifiziert
+### Not verified
 
-- Kein Live-Test an einem Router und keine HACS-/Home-Assistant-Installation vorgenommen.
-- Die 403/404-Behandlung ist bewusst auf UBUS-Polling-Batches begrenzt; GoForm und Einzelaktionen bleiben von dieser Ergänzung unberührt.
+- No live router test and no HACS/Home Assistant installation was performed.
+- The 403/404 handling is deliberately limited to UBUS polling batches; GoForm and individual actions are unaffected by this addition.
