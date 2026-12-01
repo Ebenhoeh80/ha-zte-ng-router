@@ -1,12 +1,16 @@
 [![HACS Default](https://img.shields.io/badge/HACS-Default-orange.svg)](https://github.com/hacs/integration)
-[![Sponsor on GitHub](https://img.shields.io/badge/%E2%9D%A4%20Sponsor%20on%20GitHub-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/Ebenhoeh80)
 ![Installation Count](https://img.shields.io/badge/dynamic/json?color=41BDF5&logo=home-assistant&label=integration%20usage&suffix=%20installs&cacheSeconds=15600&url=https://analytics.home-assistant.io/custom_integrations.json&query=$.zte_ng_router.total)
 
 [English version](README.md)
 
 # ZTE NG Router – Home Assistant Custom Integration
 
+[![Sponsor auf GitHub](https://img.shields.io/badge/%E2%9D%A4%20Sponsor%20auf%20GitHub-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/Ebenhoeh80)
+[![Über PayPal spenden](https://img.shields.io/badge/%E2%9D%A4%20Über%20PayPal%20spenden-00457C.svg?style=for-the-badge&logo=paypal&logoColor=white)](https://www.paypal.com/pool/9p84qTHCFr?sr=wccr)
+[![Buy Me a Coffee](https://img.shields.io/badge/%E2%98%95%20Buy%20me%20a%20coffee-FFDD00.svg?style=for-the-badge&logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/daneben)
+
 Diese Integration richtet sich an **neuere ZTE-NG-Router-Plattformen** mit gemeinsamer Firmware- und API-Struktur.
+
 
 ### Unterstützte Modelle
 
@@ -145,13 +149,10 @@ Eine manuelle Auswahl von Router-Modell oder Verschlüsselung ist nicht nötig. 
 
 Sponsoring ist freiwillig und kauft keine Unterstützung, Funktionen oder Reaktionszeiten. Jeder Beitrag, so klein er auch ist, hilft. Vielen Dank! 🙏
 
-<a href="https://github.com/sponsors/Ebenhoeh80">
   <img src="https://img.shields.io/badge/%E2%9D%A4%20Sponsor%20on%20GitHub-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white" alt="GitHub Sponsors" height="42">
 </a>
-<a href="https://www.paypal.com/pool/9p84qTHCFr?sr=wccr">
   <img src="https://img.shields.io/badge/%E2%9D%A4%20Donate%20via%20PayPal-PayPal-00457C?style=for-the-badge&logo=paypal&logoColor=white" alt="Donate via PayPal" height="42">
 </a>
-<a href="https://buymeacoffee.com/daneben">
   <img src="https://img.shields.io/badge/%E2%98%95%20Buy%20me%20a%20coffee-FFDD00?style=for-the-badge&logo=buymeacoffee&logoColor=black" alt="Buy Me a Coffee" height="42">
 </a>
 
