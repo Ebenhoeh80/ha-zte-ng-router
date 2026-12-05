@@ -2,6 +2,14 @@
 
 [English](CHANGELOG.md) · [Deutsch](CHANGELOG.de.md)
 
+## Unveröffentlicht
+
+### Sicherheit
+
+- `.github/workflows/hassfest.yml`: `permissions: contents: read` explizit gesetzt und `home-assistant/actions/hassfest` auf Commit `9e9565e` gepinnt (master, geprüft am 05.12.2026).
+- `.github/dependabot.yml` für wöchentliche GitHub-Actions-Updates ergänzt.
+- `SECURITY.md` und `SECURITY.de.md` mit vertraulicher Meldung und Geltungsbereich ergänzt.
+
 ## 2026.11.6
 
 Fork-Release auf Basis des Upstream-Standes 2026.11.5. Veröffentlicht als Tag `2026.11.6` mit GitHub-Release und HACS-ZIP; kein Force-Push, keine Änderung an Upstream und keine Live-Änderung an Home Assistant/HACS.
