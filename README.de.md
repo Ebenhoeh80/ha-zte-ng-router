@@ -1,7 +1,7 @@
 [![HACS Default](https://img.shields.io/badge/HACS-Default-orange.svg)](https://github.com/hacs/integration)
 ![Installation Count](https://img.shields.io/badge/dynamic/json?color=41BDF5&logo=home-assistant&label=integration%20usage&suffix=%20installs&cacheSeconds=15600&url=https://analytics.home-assistant.io/custom_integrations.json&query=$.zte_ng_router.total)
 
-[English](README.md) · [Deutsch](README.de.md)
+[English](README.md) · **Deutsch** · [Français](README.fr.md) · [Español](README.es.md)
 
 # ZTE NG Router – Home Assistant Custom Integration
 

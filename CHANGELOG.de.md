@@ -10,6 +10,10 @@
 - `.github/dependabot.yml` für wöchentliche GitHub-Actions-Updates ergänzt.
 - `SECURITY.md` und `SECURITY.de.md` mit vertraulicher Meldung und Geltungsbereich ergänzt.
 
+### Dokumentation
+
+- Sprachleiste und Badge-Anker in `README.md`, `README.de.md`, `README.fr.md` und `README.es.md` angeglichen; der Support-Block verwendet in allen vier Dateien dieselben Markdown-Badges. Französische und spanische README ergänzt.
+
 ## 2026.11.6
 
 Fork-Release auf Basis des Upstream-Standes 2026.11.5. Veröffentlicht als Tag `2026.11.6` mit GitHub-Release und HACS-ZIP; kein Force-Push, keine Änderung an Upstream und keine Live-Änderung an Home Assistant/HACS.
