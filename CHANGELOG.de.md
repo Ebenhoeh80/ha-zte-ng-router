@@ -4,6 +4,15 @@
 
 ## Unveröffentlicht
 
+### Hinzugefügt
+
+- Stabile Geräteidentität: Liefert die Firmware die WLAN-MAC des Routers, wird der Config-Entry darüber identifiziert. Wird derselbe Router unter einer neuen IP-Adresse erneut hinzugefügt, entsteht kein Duplikat mehr.
+- Reconfigure-Flow: Die Router-Einstellungen lassen sich später ändern, ohne die Integration zu entfernen und neu hinzuzufügen.
+
+### Geändert
+
+- Vor dieser Version angelegte Einträge werden beim nächsten Start auf die MAC-basierte Identität umgestellt. Entitäten, Bereiche und Langzeitstatistiken bleiben erhalten. Einträge auf Firmware ohne MAC behalten ihre bisherige Kennung.
+
 ### Sicherheit
 
 - `.github/workflows/hassfest.yml`: `permissions: contents: read` explizit gesetzt und `home-assistant/actions/hassfest` auf Commit `9e9565e` gepinnt (master, geprüft am 05.12.2026).

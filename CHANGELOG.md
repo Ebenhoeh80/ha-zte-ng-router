@@ -4,6 +4,15 @@
 
 ## Unreleased
 
+### Added
+
+- Stable device identity: when the firmware reports the router's WLAN MAC, the config entry is identified by it. Adding the same router again under a new IP address no longer creates a duplicate entry.
+- Reconfigure flow: the router settings can be changed later without removing and re-adding the integration.
+
+### Changed
+
+- Entries created before this version are moved to the MAC-based identity on the next start. Entities, areas and long-term statistics are kept. Entries on firmware without a MAC keep their previous identifier.
+
 ### Security
 
 - `.github/workflows/hassfest.yml`: set `permissions: contents: read` explicitly and pin `home-assistant/actions/hassfest` to commit `9e9565e` (master, reviewed 2026-12-05).
