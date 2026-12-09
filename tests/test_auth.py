@@ -419,6 +419,34 @@ class ReauthTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(FakeApi.instances[-1].kwargs["tls_fingerprint"], "")
 
 
+class RouterHashVectorTests(unittest.TestCase):
+    """Fixed vectors for the router's login digests.
+
+    The router accepts exactly these values. A change of the format breaks the login on every
+    installation, so the vectors are checked against values computed independently with hashlib.
+    """
+
+    def test_the_helper_returns_uppercase_sha256_hex(self) -> None:
+        self.assertEqual(
+            ZteRouterApi.sha256("secret"),
+            "2BB80D537B1DA3E38BD30361AA855686BDE0EACD7162FEF6A25FE97BF527A25B",
+        )
+
+    def test_the_ubus_login_digest_matches_the_vector(self) -> None:
+        pw_hash = ZteRouterApi.sha256("secret")
+        self.assertEqual(
+            ZteRouterApi.sha256(pw_hash + "salt"),
+            "B56AF4C26C1989E829C5F0685597C7C7E2B8B8859B5FB5269E93133AA7BD25EA",
+        )
+
+    def test_the_goform_login_digest_matches_the_vector(self) -> None:
+        pw_hash = ZteRouterApi.sha256("secret")
+        self.assertEqual(
+            ZteRouterApi.sha256(pw_hash + "nonce"),
+            "BCA7626E236B8671DA8FF3FDCE4518FBA0B7A71977A18D52A9B33FFC531E5777",
+        )
+
+
 class TranslationTests(unittest.TestCase):
     def test_new_config_flow_texts_exist_in_every_language_file(self):
         for name in ("strings.json", "translations/en.json", "translations/de.json"):
