@@ -250,6 +250,8 @@ class ZteRouterApi:
     # --------------------------------------------------------------------
     # Helper: hashing
     # --------------------------------------------------------------------
+    # The router's web login requires SHA-256 digests in uppercase hex. These are per-login
+    # challenge-response values and are never stored. Changing the format breaks the login.
     @staticmethod
     def sha256(text: str) -> str:
         import hashlib
@@ -682,7 +684,8 @@ class ZteRouterApi:
         if not isinstance(salt, str) or not salt:
             raise RuntimeError("Could not retrieve login salt")
 
-        # 2) final hash = SHA256(SHA256(password) + salt)
+        # 2) final hash = SHA256(SHA256(password) + salt); required by the router's web login,
+        #    computed per login and never stored
         pw_hash = self.sha256(self.password)
         final = self.sha256(pw_hash + salt)
 
@@ -904,7 +907,8 @@ class ZteRouterApi:
         ld = ld_resp.get("LD", "")
         if not ld:
             raise RuntimeError("GoForm: LD nonce is empty; cannot login")
-        # 3. Hash: SHA256(SHA256(password).upper() + LD)
+        # 3. Hash: SHA256(SHA256(password).upper() + LD); required by the router's GoForm login,
+        #    computed per login and never stored
         h1 = hashlib.sha256(self.password.encode("utf-8")).hexdigest().upper()
         final = hashlib.sha256((h1 + ld).encode("utf-8")).hexdigest().upper()
         # 4. POST login
